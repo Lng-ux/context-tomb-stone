@@ -42,6 +42,7 @@ flowchart LR
   D --> C
   B -->|"original bytes + facts"| E[("ledger.sqlite")]
   F["ctm show / search"] -->|"byte-exact retrieval"| E
+  F -.->|"if pruned: sha256 lookup, read-only"| G["local session logs<br/>never modified"]
 ```
 
 The proxy is the only entry point: it sits at the request boundary, rewrites qualifying tool results, forwards everything else untouched. Any client that lets you change its base URL works — terminal, desktop app, IDE.
@@ -114,7 +115,7 @@ ctm prune                    # apply the default 7 / 30 / 3× policy
 ctm prune --vacuum           # also compact the database
 ```
 
-Pruned entries enter the *proof-only* tier: `ctm show` reports "the original was removed by retention; only the tombstone and sha256:… remain". **Ledger rows and tombstones are never deleted**, so the index survives.
+Pruned entries enter the *proof-only* tier: `ctm show` first tries the **fallback** — a read-only scan of the local session logs for the exact sha256 recorded in the ledger. Hit: print the original and name the source file. Miss: report "the original was removed by retention; only the tombstone and sha256:… remain". **Logs are opened, read and closed — never written, never renamed, never touched in any way.** Ledger rows and tombstones are never deleted, so the index survives.
 
 Originals above 256 KB keep only the first 8 KB and last 8 KB (the middle becomes a single omission marker) — the ledger won't stand in for a giant log.
 

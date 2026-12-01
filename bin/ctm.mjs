@@ -102,7 +102,15 @@ async function main(argv) {
     console.log(`facts ${row.facts}`)
     const blob = row.blob_hash ? db.prepare('SELECT bytes, raw_size, codec FROM blobs WHERE hash = ?').get(row.blob_hash) : null
     if (!blob) {
-      console.log(`\n（只证明档：原文已被保留期清掉，只剩墓碑和 sha256:${String(row.blob_hash).slice(0, 12)}）`)
+      const { recoverByHash } = await import('../lib/logs.mjs')
+      const found = row.blob_hash ? recoverByHash({ hash: row.blob_hash }) : null
+      if (found) {
+        console.log(`\n（账本里已被保留期清掉；从会话日志只读取回，未改动任何日志）`)
+        console.log(`来源 ${found.file}\n`)
+        console.log(found.text.slice(0, head))
+        return
+      }
+      console.log(`\n（只证明档：原文已被保留期清掉，会话日志里也没找到，只剩墓碑和 sha256:${String(row.blob_hash).slice(0, 12)}）`)
       return
     }
     db.prepare('UPDATE ledger SET last_read = ? WHERE id = ?').run(Date.now(), id)
