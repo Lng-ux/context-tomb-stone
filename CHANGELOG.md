@@ -1,8 +1,13 @@
 # Changelog
 
-## 未发布
+## 0.1.2 — 2026-12-01
 
-- 补上 `LICENSE`（MIT，署名 `Lng-ux`）与 `package.json` 的 `author`、`files`；两份 README 的许可段改成带署名与协议链接。
+纯补文档与打包，不改行为。
+
+- 补上 `LICENSE`（完整 MIT 条文，`Copyright (c) 2026 Lng-ux`），并加进 `files`。
+- `package.json` 补 `author`（`Lng-ux <300915483+Lng-ux@users.noreply.github.com>`）。
+- 两份 README 的许可段改成「MIT © 2026 Lng-ux，见 LICENSE」。
+- `lib/retention.mjs` 去掉没用的 `DatabaseSync` import。
 
 ## 0.1.1 — 2026-12-01
 
