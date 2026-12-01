@@ -2,137 +2,136 @@
 
 English | [中文](README.zh-CN.md)
 
-**An artificial metamemory for AI coding agents.** Tiered-filters tool results out of the context window, leaves an in-place tombstone carrying metadata, and keeps the original bytes in a local ledger for exact recall.
+**An artificial metamemory for AI coding agents.** It moves bulky tool results out of the context window, leaves a one-line tombstone in their place, and keeps the original text in a local ledger — retrievable byte-for-byte with one command.
 
-It never edits your conversation and never writes to your session logs.
+It never touches the conversation. It never writes a session log. All it is: a loopback proxy.
 
-## What it does
+## The problem
+
+On long agent runs, the context window fills up with tool output, not dialogue: build logs, test runs, `ls`, `grep`, file reads. Most of it is used once — and then re-sent on every subsequent request.
+
+Compaction (billion-context and friends) solves "this conversation is old", but it is positional: it slices whatever happens to be there. The bits of a tool result that actually matter — a port, a path, a version, the failing line — often get flattened into a summary, and you end up re-running the command to recover them.
+
+## The idea
+
+Two layers:
+
+```
+context window   one tombstone line
+   ↓
+ledger (sqlite)  original bytes (zstd) + hashes + keywords + extracted facts
+   ↓
+(planned)        only queried originals stay; the rest degrade to tombstone + hash
+```
+
+A **tombstone** is an index line carrying three things: what the step was (tool + argument digest), what was worth keeping (verbatim lines lifted from the output), and how to get the rest back (ledger id + short hash):
+
+```
+[已归档] #12 bash — 关键：listening on 127.0.0.1:18787 / node v24.22.1 · sha256:3f9a2c1b
+```
+
+It replaces the block where the result used to sit, so the model still knows what happened and which facts matter, without carrying the megabytes.
+
+## Architecture
 
 ```mermaid
 flowchart LR
-  A["agent / CLI<br/>(Claude Code, Codex, DSH, ...)"] -->|"baseURL → 127.0.0.1"| B["ctm proxy"]
-  B -->|"tool results still small<br/>pass through"| C["upstream API"]
-  B -->|"large tool result<br/>replaced in place"| D["tombstone line<br/>[已归档] #12 bash — key: ... · sha256:3f9a2c1b"]
-  D -->|"full request"| C
-  B -->|"original bytes"| E[("ledger.sqlite<br/>zstd blobs + facts + FTS5")]
-  F["ctm show / search"] -->|"exact recall"| E
-  B -.->|"never reads or writes<br/>session logs"| G["session files on disk"]
+  A["agent / CLI<br/>Claude Code, Codex, DSH…"] -->|"baseURL → 127.0.0.1"| B["ctm proxy"]
+  B -->|"under budget: pass through"| C["upstream API"]
+  B -->|"large tool result rewritten in place"| D["tombstone line"]
+  D --> C
+  B -->|"original bytes + facts"| E[("ledger.sqlite")]
+  F["ctm show / search"] -->|"byte-exact retrieval"| E
 ```
 
-```
-agent ──request──> ctm proxy (127.0.0.1) ──rewritten──> upstream API
-                        │
-                        └──> ledger.sqlite (original bytes + hash + keywords)
-```
+The proxy is the only entry point: it sits at the request boundary, rewrites qualifying tool results, forwards everything else untouched. Any client that lets you change its base URL works — terminal, desktop app, IDE.
 
-- Only **tool results** are touched; user messages and model replies are passed through.
-- Once the tools' bytes exceed the budget, the **oldest eligible** blocks are moved first, until the budget is met. The most recent 6 results are never moved.
-- Obvious process noise (progress bars, empty output, bare `ok`) is deleted outright, with no tombstone.
-- Each moved block leaves one line in place:
+## What moves, what doesn't
 
-  ```
-  [已归档] #12 bash — key: listening on 127.0.0.1:18787 / node v24.22.1 · sha256:3f9a2c1b
-  ```
+- **Tool results only.** User messages and assistant replies are passed through verbatim.
+- When total tool text exceeds the budget, the **oldest** eligible blocks move first, until the budget is met. The most recent 6 never move.
+- Blocks below `minBlockBytes` (default 512 B) stay put — a tombstone is ~130 B, so moving something smaller is a net loss.
+- Obvious process noise (progress bars, empty output, a bare `ok`) is deleted outright, with no tombstone.
+- Byte-identical duplicates are stored once; the ledger records a reference.
 
-- The original text is zstd-compressed into `ledger.sqlite` and can be recovered by id, sha256, or keyword.
+## Parameters (measured on 47 sessions across six window tiers)
 
-## Tuning (measured on 47 sessions across six window tiers)
-
-| option | default | meaning |
+| Parameter | Default | Meaning |
 |---|---|---|
-| `minBlockBytes` | 512 B | blocks smaller than this are not moved (a tombstone costs ~130 B) |
-| `keepRatio` | 8% | when the window size is known, keep at most 8% of it as tool text |
-| `minKeepBytes` | 8 KB | floor for tiny windows |
-| `maxKeepBytes` | 512 KB | ceiling for huge windows (~170k tokens) |
+| `minBlockBytes` | 512 B | don't move anything smaller |
+| `keepRatio` | 8% | when the window is known, keep at most 8% of it as tool text |
+| `minKeepBytes` | 8 KB | floor for small windows |
+| `maxKeepBytes` | 512 KB | ceiling for large windows (~170k tokens) |
 | `keepBytes` | 256 KB | fixed budget when the window size is unknown |
-| `preserveRecent` | 6 | never touch the last N tool results |
+| `preserveRecent` | 6 | never move the last N tool results |
 
-On 45 sessions holding 18.34 MB of tool output, this setup moves **86%** of those bytes out of the window and saves ≈5.44M tokens. In the same sessions billion-context's folding saves 12.57M tokens; together 18.01M, i.e. 0.42% of cumulative input (overlaps ignored).
+**Measured**: 45 sessions, 18.34 MB of tool text — this configuration moves **86%** out of the window, saving ~5.44M tokens. On the same sessions billion-context compaction saves 12.57M tokens; the two hit different material (dialogue vs. tool output), so together 18.01M — 0.42% of cumulative input.
 
-## Install and use
+## Install
 
 ```bash
 npm i -g context-tomb-stone
+```
 
-# start the proxy (listens on 127.0.0.1:18789 by default)
+Requires Node `>=22.16.0`.
+
+## Usage
+
+```bash
+# 1. start the proxy (defaults to 127.0.0.1:18789)
 ctm proxy --upstream https://api.deepseek.com
 
-# inspect the ledger
+# 2. point your client's base URL at it
+#    most clients honor OPENAI_BASE_URL / ANTHROPIC_BASE_URL, or a custom endpoint in settings
+```
+
+Then work as usual. To look at what it did:
+
+```bash
 ctm list            # recently moved blocks
-ctm show 12         # recover the original text of #12
-ctm search port     # keyword search
-ctm stats           # totals
+ctm show 12         # retrieve block #12 verbatim
+ctm search port     # full-text search
+ctm stats           # totals and compression ratio
 ctm where           # where the data lives
 ```
 
-Then point your client's baseURL at `http://127.0.0.1:18789` (most clients accept `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` or a custom endpoint setting).
+Data lives in `%LOCALAPPDATA%\context-tomb-stone\` on Windows (`~/.local/state/context-tomb-stone/` otherwise); override with `CTM_HOME`.
 
-Data lives in `%LOCALAPPDATA%\context-tomb-stone\` on Windows, `~/.local/state/context-tomb-stone/` on macOS/Linux; override with `CTM_HOME`.
+## Supported request shapes
 
-## Request shapes
-
-The proxy rewrites tool output in four request formats:
-
-| shape | location |
+| Shape | Where the tool result lives |
 |---|---|
-| OpenAI chat | `messages[].content` where `role === "tool"` |
-| Anthropic | `messages[].content[]` where `type === "tool_result"` |
-| OpenAI Responses | `input[]` where `type === "function_call_output"` |
+| OpenAI chat completions | `messages[]` with `role === "tool"` → `content` |
+| Anthropic messages | `messages[].content[]` with `type === "tool_result"` |
+| OpenAI Responses | `input[]` with `type === "function_call_output"` |
 | Gemini | `contents[].parts[].functionResponse.response.result` |
 
-Streaming responses (SSE) are passed through chunk by chunk.
+Streaming (SSE) responses are passed through untouched.
 
-## Which clients can it cover
+## Where it runs
 
-Installable means the client lets you point its base URL at a loopback port. This project ships a generic proxy — no per-client adapter is implemented:
+This project ships a **generic proxy** only: if the client lets you set a base URL, it works — no per-client adapter needed.
 
-| client | how | status |
+| Client | How to point it | Status |
 |---|---|---|
-| DSH / any client with a custom base URL | set base URL | generic |
+| DSH | base URL in settings | self-tested |
 | Claude Code | `ANTHROPIC_BASE_URL` | generic |
 | Codex CLI | `OPENAI_BASE_URL` / config | generic |
-| Gemini CLI, Qwen Code, iFlow, Kimi CLI / Kimi Code, CodeBuddy, WorkBuddy, Trae CLI, MiniMax Code (mcode), Antigravity CLI, Hermes, pi, omp, crush, goose, opencode, aider | base URL or proxy env vars | generic (per-client variable names differ) |
-| Cursor / Zed / amp | no consistent base-URL hook; some only take a global proxy | unverified |
-
-**Not covered:**
-
-- **amp** — newer versions keep conversations server-side only; no base URL to point at.
-- **Trae IDE** — its session database is SQLCipher-encrypted, so the read-log fallback cannot open it (the proxy itself still works if the client allows a custom endpoint).
-- **jcode** — no public base URL or session path; unverified.
-
-## Fallback: reading the original session logs
-
-After 30 days the ledger keeps only tombstones and hashes; recovering the bytes then means reading the client's own session logs. This is **read-only and off by default** — the proxy never opens a session log unless you explicitly enable the reader.
-
-Known locations (Windows):
-
-| client | path | readable |
-|---|---|---|
-| DSH | `~/.dsh/sessions/<escaped>/session-<id>/session.v4.jsonl.zstd` | yes |
-| Claude Code | `~/.claude/projects/<escaped>/<session>.jsonl` | yes |
-| Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | yes |
-| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | yes |
-| Qwen Code | `~/.qwen/projects/<escaped>/chats/*.jsonl` | yes |
-| Copilot CLI | `~/.copilot/session-state/<id>/` + `session-store.db` | yes |
-| opencode | `%LOCALAPPDATA%/opencode/opencode.db` | yes |
-| aider, crush, goose, pi, omp, Kimi, iFlow, ZCode, CodeBuddy, Trae CLI, MiniMax, Antigravity CLI, Hermes | see the verification table in the research notes | mostly |
-| Cursor | `~/.cursor/chats/<md5>/<chat>/store.db` (blobs) | needs a decoder |
-| Trae IDE | SQLCipher database | **cannot read** |
-| amp | no local file | **cannot read** |
-| jcode | unknown | **unverified** |
-
-For the clients that cannot be read, recall degrades to "proof only": the tombstone and hash remain, the original bytes do not.
+| Gemini CLI, Qwen Code, iFlow, Kimi CLI / Kimi Code, CodeBuddy, WorkBuddy, Trae CLI, MiniMax Code, Antigravity CLI, Hermes, pi, omp, crush, goose, opencode, aider | per-client env var or setting | generic |
+| Cursor / Zed / amp | no stable base-URL hook | unverified |
 
 ## Boundaries
 
-- **Never writes session logs.** Not a byte on disk; only the outbound request body is touched.
-- **Never edits the conversation.** User messages and model replies are untouched; folding stays with billion-context.
-- **Never reads logs automatically.** Reading is a local self-test tool, off by default.
-- **No dependency on folding.** Works standalone.
+- **Never writes a session log.** Not one byte on disk; only the outgoing request for the current turn is touched.
+- **Never rewrites the conversation.** User and assistant messages stay as-is; compaction is billion-context's job. The two can run together or independently.
+- **No dependency on compaction.** Works standalone.
+- **No network egress of its own.** The ledger is local; the proxy forwards only to the upstream you configure.
 
-## Self-test tools (not shipped)
+## Known limits
 
-`tools/ctx-bench/` holds the benchmark and parameter sweeps used to pick the defaults.
+- Fragments under 512 B can't be moved — a tombstone is bigger than they are. Compaction is the only way to shrink those.
+- If the window size can't be determined, the proxy falls back to a fixed 256 KB budget.
+- Cross-client support is verified on the generic path only; no per-client virtual environments were tested.
 
 ## License
 
