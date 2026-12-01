@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布
+
+- 补上 `LICENSE`（MIT，署名 `Lng-ux`）与 `package.json` 的 `author`、`files`；两份 README 的许可段改成带署名与协议链接。
+
 ## 0.1.1 — 2026-12-01
 
 把方案里写了、0.1.0 还没做的几件事补齐。

@@ -29,12 +29,15 @@
     "bin",
     "lib",
     "README.md",
-    "README.zh-CN.md"
+    "README.zh-CN.md",
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "test": "node test/smoke.mjs && node test/rewrite.mjs && node test/e2e.mjs && node test/paths.mjs && node test/logs.mjs && node test/retention.mjs"
   },
   "engines": {
     "node": ">=22.16.0"
-  }
+  },
+  "author": "Lng-ux <300915483+Lng-ux@users.noreply.github.com>"
 }

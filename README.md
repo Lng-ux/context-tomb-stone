@@ -171,4 +171,4 @@ This project ships a **generic proxy** only: if the client lets you set a base U
 
 ## License
 
-MIT
+MIT © 2026 [Lng-ux](https://github.com/Lng-ux). See [LICENSE](LICENSE) for the full text.

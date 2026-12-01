@@ -175,4 +175,4 @@ ctm prune --vacuum           # 清完顺手压库
 
 ## 许可
 
-MIT
+MIT © 2026 [Lng-ux](https://github.com/Lng-ux)。完整协议见 [LICENSE](LICENSE)。
