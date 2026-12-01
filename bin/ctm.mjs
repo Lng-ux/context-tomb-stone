@@ -12,12 +12,12 @@ const USAGE = `context-tomb-stone ${pkg.version}（请求侧代理 + 账本查�
   ctm list [--session <id>] [--limit 20]
   ctm show <id> [--head 4000]
   ctm search <关键词> [--limit 10]
+  ctm prune [--full-days 7] [--keep-days 30] [--pin-factor 3] [--vacuum]
   ctm stats
   ctm where
 
 把客户端 baseURL 指到 http://127.0.0.1:<端口>；代理只改请求里的工具结果，不写任何会话日志。
 账本：$(db)（CTM_HOME 可覆盖）
-自测：工作区 tools\\ctx-bench\\bench.mjs
 `
 
 function arg(flags, name, dflt) {
@@ -100,14 +100,35 @@ async function main(argv) {
     console.log(`会话 ${row.session_id}  turn ${row.turn} step ${row.step}  call ${row.call_id}`)
     console.log(`墓碑 ${row.tombstone}`)
     console.log(`facts ${row.facts}`)
-    const blob = row.blob_hash ? db.prepare('SELECT bytes, raw_size FROM blobs WHERE hash = ?').get(row.blob_hash) : null
+    const blob = row.blob_hash ? db.prepare('SELECT bytes, raw_size, codec FROM blobs WHERE hash = ?').get(row.blob_hash) : null
     if (!blob) {
-      console.log('\n（正文已清，只剩墓碑和指纹）')
+      console.log(`\n（只证明档：原文已被保留期清掉，只剩墓碑和 sha256:${String(row.blob_hash).slice(0, 12)}）`)
       return
     }
+    db.prepare('UPDATE ledger SET last_read = ? WHERE id = ?').run(Date.now(), id)
     const text = decompress(blob.bytes)
-    console.log(`\n原文 ${blob.raw_size} 字节，显示前 ${head} 字符：\n`)
-    console.log(text.slice(0, head))
+    if (blob.codec === 'headtail') {
+      console.log(`\n原文 ${blob.raw_size} 字节，太大，账本只存了头尾（各 8 KB）：\n`)
+    } else {
+      console.log(`\n原文 ${blob.raw_size} 字节，显示前 ${head} 字符：\n`)
+    }
+    console.log(text.slice(0, blob.codec === 'headtail' ? text.length : head))
+    return
+  }
+
+  if (cmd === 'prune') {
+    const { pruneExpired } = await import('../lib/retention.mjs')
+    const opts = {
+      fullDays: Number(arg(flags, '--full-days', 7)),
+      keepDays: Number(arg(flags, '--keep-days', 30)),
+      pinFactor: Number(arg(flags, '--pin-factor', 3)),
+      vacuum: flags.includes('--vacuum'),
+    }
+    const out = pruneExpired({ store, ...opts })
+    console.log(
+      `清理完成：保留 ${out.kept} 块，清掉 ${out.pruned} 块的原文（${(out.freedBytes / 1048576).toFixed(2)} MB），墓碑和哈希都还在`,
+    )
+    if (out.pruned === 0) console.log('（没有到期的：7 天内的、30 天内查过的、以及查过按 3 倍保留的都留着）')
     return
   }
 
@@ -133,7 +154,10 @@ async function main(argv) {
     const bytes = db.prepare('SELECT COALESCE(SUM(raw_size),0) AS n FROM blobs').get().n
     const compressed = db.prepare('SELECT COALESCE(SUM(LENGTH(bytes)),0) AS n FROM blobs').get().n
     const sessions = db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n
+    const pruned = db.prepare("SELECT COUNT(*) AS n FROM ledger WHERE state = 'pruned'").get().n
+    const headtail = db.prepare("SELECT COUNT(*) AS n FROM blobs WHERE codec = 'headtail'").get().n
     console.log(`账本条目 ${count}｜会话 ${sessions}｜原文 ${(Number(bytes) / 1048576).toFixed(2)} MB → 压缩后 ${(Number(compressed) / 1048576).toFixed(2)} MB`)
+    console.log(`只证明档 ${pruned} 条｜头尾档 ${headtail} 块（>256 KB 的只存头尾）`)
     return
   }
 

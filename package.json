@@ -1,6 +1,6 @@
 {
   "name": "context-tomb-stone",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "type": "module",
   "description": "An artificial metamemory: tiered-filters tool results out of the context window and leaves an in-place tombstone carrying metadata.",

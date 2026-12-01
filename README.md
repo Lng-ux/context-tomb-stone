@@ -19,9 +19,9 @@ Two layers:
 ```
 context window   one tombstone line
    ↓
-ledger (sqlite)  original bytes (zstd) + hashes + keywords + extracted facts
+ledger (sqlite)  original bytes (zstd; >256 KB keeps head/tail 8 KB only)
    ↓
-(planned)        only queried originals stay; the rest degrade to tombstone + hash
+ctm prune        expired originals drop to tombstone + hash (queried ones live 3×)
 ```
 
 A **tombstone** is an index line carrying three things: what the step was (tool + argument digest), what was worth keeping (verbatim lines lifted from the output), and how to get the rest back (ledger id + short hash):
@@ -96,6 +96,27 @@ ctm where           # where the data lives
 ```
 
 Data lives in `%LOCALAPPDATA%\context-tomb-stone\` on Windows (`~/.local/state/context-tomb-stone/` otherwise); override with `CTM_HOME`.
+
+## Retention (`ctm prune`)
+
+The ledger doesn't grow forever:
+
+| Age | Queried? | Result |
+|---|---|---|
+| under 7 days | either | originals kept |
+| 7–30 days | yes (`ctm show`) | kept |
+| 7–30 days | no | original deleted, tombstone + hash kept |
+| over 30 days | yes | kept for 3× the retention window |
+| over 30 days | no | original deleted, tombstone + hash kept |
+
+```bash
+ctm prune                    # apply the default 7 / 30 / 3× policy
+ctm prune --vacuum           # also compact the database
+```
+
+Pruned entries enter the *proof-only* tier: `ctm show` reports "the original was removed by retention; only the tombstone and sha256:… remain". **Ledger rows and tombstones are never deleted**, so the index survives.
+
+Originals above 256 KB keep only the first 8 KB and last 8 KB (the middle becomes a single omission marker) — the ledger won't stand in for a giant log.
 
 ## Supported request shapes
 
