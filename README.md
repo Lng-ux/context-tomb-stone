@@ -6,6 +6,17 @@ English | [中文](README.zh-CN.md)
 
 It never touches the conversation. It never writes a session log. All it is: a loopback proxy.
 
+<p>
+  <img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-supported-d97757?logo=claude&amp;logoColor=white">
+  <img alt="Codex CLI" src="https://img.shields.io/badge/Codex%20CLI-supported-412991?logo=openai&amp;logoColor=white">
+  <img alt="Gemini CLI" src="https://img.shields.io/badge/Gemini%20CLI-supported-4285F4?logo=googlegemini&amp;logoColor=white">
+  <img alt="Qwen Code" src="https://img.shields.io/badge/Qwen%20Code-supported-615CED?logo=qwen&amp;logoColor=white">
+  <img alt="opencode" src="https://img.shields.io/badge/opencode-supported-000000?logo=opencode&amp;logoColor=white">
+  <img alt="DSH" src="https://img.shields.io/badge/DSH-supported-4B5563">
+</p>
+
+Those six are the ones with a documented base-URL entry point. Anything else that lets you set one should work too — see [Where it runs](#where-it-runs).
+
 ## The problem
 
 On long agent runs, the context window fills up with tool output, not dialogue: build logs, test runs, `ls`, `grep`, file reads. Most of it is used once — and then re-sent on every subsequent request.
@@ -137,10 +148,13 @@ This project ships a **generic proxy** only: if the client lets you set a base U
 | Client | How to point it | Status |
 |---|---|---|
 | DSH | base URL in settings | self-tested |
-| Claude Code | `ANTHROPIC_BASE_URL` | generic |
-| Codex CLI | `OPENAI_BASE_URL` / config | generic |
-| Gemini CLI, Qwen Code, iFlow, Kimi CLI / Kimi Code, CodeBuddy, WorkBuddy, Trae CLI, MiniMax Code, Antigravity CLI, Hermes, pi, omp, crush, goose, opencode, aider | per-client env var or setting | generic |
-| Cursor / Zed / amp | no stable base-URL hook | unverified |
+| Claude Code | `ANTHROPIC_BASE_URL` | documented |
+| Codex CLI | `OPENAI_BASE_URL` / `model_providers` config | documented |
+| Gemini CLI | `GOOGLE_GEMINI_BASE_URL` | documented |
+| Qwen Code | `OPENAI_BASE_URL` | documented |
+| opencode | provider `baseURL` in config | documented |
+| aider, goose, crush, pi, omp, iFlow, Kimi CLI / Kimi Code, CodeBuddy, WorkBuddy, Trae CLI, MiniMax Code, Antigravity CLI, Hermes | per-client env var or setting | generic path, not individually tested |
+| Cursor, Zed, amp, Trae IDE | no stable base-URL hook | not supported |
 
 ## Boundaries
 

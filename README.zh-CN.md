@@ -6,6 +6,17 @@
 
 不碰对话，不写任何会话日志。就一趟本机回环代理。
 
+<p>
+  <img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-supported-d97757?logo=claude&amp;logoColor=white">
+  <img alt="Codex CLI" src="https://img.shields.io/badge/Codex%20CLI-supported-412991?logo=openai&amp;logoColor=white">
+  <img alt="Gemini CLI" src="https://img.shields.io/badge/Gemini%20CLI-supported-4285F4?logo=googlegemini&amp;logoColor=white">
+  <img alt="Qwen Code" src="https://img.shields.io/badge/Qwen%20Code-supported-615CED?logo=qwen&amp;logoColor=white">
+  <img alt="opencode" src="https://img.shields.io/badge/opencode-supported-000000?logo=opencode&amp;logoColor=white">
+  <img alt="DSH" src="https://img.shields.io/badge/DSH-supported-4B5563">
+</p>
+
+这六家是官方文档里有明确 baseURL 入口的。其余客户端只要能改 baseURL 也应该能用，见「能装在哪」。
+
 ## 问题
 
 agent 跑长任务时，上下文窗口里塞得最多的往往不是对话，是工具结果：构建日志、测试输出、`ls`、`grep`、读文件。它们只用一次，之后每轮请求都要重发一遍。
@@ -141,10 +152,13 @@ ctm prune --vacuum           # 清完顺手压库
 | 客户端 | 怎么指过去 | 状态 |
 |---|---|---|
 | DSH | 设置里的 baseURL | 已自测 |
-| Claude Code | `ANTHROPIC_BASE_URL` | 通用 |
-| Codex CLI | `OPENAI_BASE_URL` / config | 通用 |
-| Gemini CLI、Qwen Code、iFlow、Kimi CLI / Kimi Code、CodeBuddy、WorkBuddy、Trae CLI、MiniMax Code、Antigravity CLI、Hermes、pi、omp、crush、goose、opencode、aider | 各家环境变量或设置项，名字不同 | 通用 |
-| Cursor / Zed / amp | 没有稳定的 baseURL 钩子 | 待验证 |
+| Claude Code | `ANTHROPIC_BASE_URL` | 文档有入口 |
+| Codex CLI | `OPENAI_BASE_URL` / `model_providers` 配置 | 文档有入口 |
+| Gemini CLI | `GOOGLE_GEMINI_BASE_URL` | 文档有入口 |
+| Qwen Code | `OPENAI_BASE_URL` | 文档有入口 |
+| opencode | 配置里 provider 的 `baseURL` | 文档有入口 |
+| aider、goose、crush、pi、omp、iFlow、Kimi CLI / Kimi Code、CodeBuddy、WorkBuddy、Trae CLI、MiniMax Code、Antigravity CLI、Hermes | 各家环境变量或设置项，名字不同 | 通用路径，未逐家实测 |
+| Cursor、Zed、amp、Trae IDE | 没有稳定的 baseURL 钩子 | 暂不支持 |
 
 ## 边界
 
