@@ -1,0 +1,40 @@
+{
+  "name": "context-tomb-stone",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "An artificial metamemory: tiered-filters tool results out of the context window and leaves an in-place tombstone carrying metadata.",
+  "keywords": [
+    "memory",
+    "context",
+    "tombstone",
+    "metamemory",
+    "llm",
+    "proxy",
+    "token"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lng-ux/context-tomb-stone.git"
+  },
+  "homepage": "https://github.com/Lng-ux/context-tomb-stone#readme",
+  "bugs": {
+    "url": "https://github.com/Lng-ux/context-tomb-stone/issues"
+  },
+  "bin": {
+    "ctm": "./bin/ctm.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "scripts": {
+    "test": "node test/smoke.mjs && node test/rewrite.mjs && node test/e2e.mjs && node test/paths.mjs"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  }
+}
