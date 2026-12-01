@@ -156,6 +156,19 @@ This project ships a **generic proxy** only: if the client lets you set a base U
 | aider, goose, crush, pi, omp, iFlow, Kimi CLI / Kimi Code, CodeBuddy, WorkBuddy, Trae CLI, MiniMax Code, Antigravity CLI, Hermes | per-client env var or setting | generic path, not individually tested |
 | Cursor, Zed, amp, Trae IDE | no stable base-URL hook | not supported |
 
+## Does account sign-in work?
+
+**No — and it isn't a missing adapter, it's out of reach.** A tombstone can only help if the request first passes through the local proxy. The two modes differ exactly there:
+
+| Mode | Can the request be rerouted? | Tombstone |
+|---|---|---|
+| Bring your own API key | the client config has a base-URL field | ✅ works |
+| Account / subscription sign-in | endpoint is hard-wired; no such field exists | ❌ the request never lands here |
+
+Don't force it with a global environment variable (a machine-wide default base URL): that also pulls sign-in, token refresh and account lookups through the proxy, and the client simply can't log in. We hit this ourselves — leaving the note so you don't.
+
+One more honest note: the local **session-log fallback only retrieves originals**. It matters once a result has already been replaced by a tombstone; it never reduces tokens that were already sent. Don't mistake it for "saving works in account mode".
+
 ## Boundaries
 
 - **Never writes a session log.** Not one byte on disk; only the outgoing request for the current turn is touched.
@@ -172,3 +185,15 @@ This project ships a **generic proxy** only: if the client lets you set a base U
 ## License
 
 MIT © 2026 [Lng-ux](https://github.com/Lng-ux). See [LICENSE](LICENSE) for the full text.
+
+---
+
+## In DeepSeek Harness
+
+The same package doubles as a DSH bundle. Enable `context-tomb-stone` and DSH gains three tools:
+
+- `ctm_status` — is the proxy running, on which port/upstream, and how much the ledger holds
+- `ctm_start` — start the proxy from DSH (pass your upstream, e.g. https://api.deepseek.com)
+- `ctm_stop` — stop it; the ledger is untouched
+
+It never auto-starts: the upstream is yours, not something to guess. CLI and the DSH bundle share the same `lib/` and the same ledger.

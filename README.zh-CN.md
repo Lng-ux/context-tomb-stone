@@ -160,6 +160,19 @@ ctm prune --vacuum           # 清完顺手压库
 | aider、goose、crush、pi、omp、iFlow、Kimi CLI / Kimi Code、CodeBuddy、WorkBuddy、Trae CLI、MiniMax Code、Antigravity CLI、Hermes | 各家环境变量或设置项，名字不同 | 通用路径，未逐家实测 |
 | Cursor、Zed、amp、Trae IDE | 没有稳定的 baseURL 钩子 | 暂不支持 |
 
+## 账号登录态能用吗？
+
+**不能。不是没适配，是够不着。** 墓碑要起作用，前提是请求先经过本机——而这两形态差在「请求能不能改道」：
+
+| 形态 | 请求能不能改道 | 墓碑 |
+|---|---|---|
+| 用自己的 API key | 客户端配置里有 baseURL 这一栏 | ✅ 可用 |
+| 账号登录 / 订阅登录 | 聊天地址写死在实现里，配置里没有这一栏 | ❌ 请求不经过本机，改不到 |
+
+别用「全局默认地址」这类环境变量硬指过去：它会把登录、续期、账号查询的请求一起拐进代理，客户端直接登不上。我们踩过这个坑，写在这里，省得别人再踩。
+
+还有一句实话：本机的**会话日志兜底只负责「取回原文」**——原文已经被换成墓碑时才有意义。它不减少任何已经发出去的 token，别把兜底当成「账号态也能省」。
+
 ## 边界
 
 - **不写任何会话日志**：磁盘上一个字节都不改，只动这一轮发出去的请求体。
@@ -176,3 +189,15 @@ ctm prune --vacuum           # 清完顺手压库
 ## 许可
 
 MIT © 2026 [Lng-ux](https://github.com/Lng-ux)。完整协议见 [LICENSE](LICENSE)。
+
+---
+
+## 在 DSH 里用
+
+同一个包也是 DSH 的 bundle。装上并启用 `context-tomb-stone` 之后，DSH 里多三个工具：
+
+- `ctm_status` —— 代理在不在跑、端口/上游、账本里搬了多少块
+- `ctm_start` —— 在 DSH 里起代理（传入上游地址，例如 https://api.deepseek.com）
+- `ctm_stop` —— 停代理，账本不动
+
+不自动启动：上游是你自己的，不该替你猜。CLI 和 DSH 插件共用同一份 `lib/`、同一个账本。
