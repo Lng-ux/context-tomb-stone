@@ -29,7 +29,7 @@
     "url": "https://github.com/Lng-ux/context-tomb-stone/issues"
   },
   "bin": {
-    "ctm": "./bin/ctm.mjs"
+    "ctm": "bin/ctm.mjs"
   },
   "files": [
     "bin",
