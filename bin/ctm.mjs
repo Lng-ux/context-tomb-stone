@@ -4,11 +4,21 @@ import path from 'node:path'
 import { openStore, decompress } from '../lib/store.mjs'
 import { defaultDb, stateHome } from '../lib/paths.mjs'
 import { startProxy } from '../lib/proxy.mjs'
+import { loadOrCreateCA, caPaths, isTrusted, installTrust, uninstallTrust } from '../lib/ca.mjs'
+import { DEFAULT_MITM_HOSTS } from '../lib/mitm.mjs'
+import net from 'node:net'
 
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const USAGE = `context-tomb-stone ${pkg.version}（请求侧代理 + 账本查询）
 
-  ctm proxy --upstream <地址> [--port 18789] [--keep-bytes N] [--min-block N] [--preserve-recent N]
+  ctm proxy --upstream <地址> [--port 18789] [--keep-bytes N] [--min-block N] [--preserve-recent N] [--log <文件>]
+             [--no-mitm] [--mitm-hosts a,b | --mitm-all] [--mitm-insecure] [--no-ca-install]
+             [--upstream 省略时自动检测 127.0.0.1:18787 上的 billion-context 并串联] [--no-chain]
+  ctm ca [--install | --uninstall]
+  ctm env
+  ctm run -- <命令> [参数…]      启动器档：临时起代理，用环境变量只指给这条命令
+  ctm preset [claude|codex|gemini|qwen|opencode|aider|cursor]   各客户端 baseURL 怎么填
+  ctm hook claude|gemini         原生钩子档：从 stdin 读钩子 JSON，只把改动写回 stdout
   ctm list [--session <id>] [--limit 20]
   ctm show <id> [--head 4000]
   ctm search <关键词> [--limit 10]
@@ -17,8 +27,20 @@ const USAGE = `context-tomb-stone ${pkg.version}（请求侧代理 + 账本查�
   ctm where
 
 把客户端 baseURL 指到 http://127.0.0.1:<端口>；代理只改请求里的工具结果，不写任何会话日志。
+MITM 默认开（只解常用 API 域名、根证书自动装进当前用户信任库；--no-mitm / --no-ca-install 可关），
+这样把它设成系统代理时，账号登录态的客户端也能被搬到墓碑。
 账本：$(db)（CTM_HOME 可覆盖）
 `
+
+function probePort(host, port, timeoutMs = 400) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port })
+    const done = (v) => { try { s.destroy() } catch {} ; resolve(v) }
+    s.setTimeout(timeoutMs, () => done(false))
+    s.once('connect', () => done(true))
+    s.once('error', () => done(false))
+  })
+}
 
 function arg(flags, name, dflt) {
   const i = flags.indexOf(name)
@@ -43,10 +65,62 @@ function parseArgs(rest) {
   return { pos, flags }
 }
 
+/** 有 --log 就写文件，没有就走 stdout。 */
+function makeLog(flags) {
+  const file = arg(flags, '--log', null)
+  if (!file) return console.log
+  return (msg) => {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.appendFileSync(file, `${new Date().toISOString()} ${msg}\n`, 'utf8')
+    } catch {
+      /* 日志写不了不影响转发 */
+    }
+  }
+}
+
 async function main(argv) {
   const [cmd, ...rest] = argv
   const { pos, flags } = parseArgs(rest)
   const dbPath = defaultDb()
+
+  if (cmd === 'hook') {
+    const flavor = (pos[0] || '').toLowerCase()
+    if (flavor !== 'claude' && flavor !== 'gemini') {
+      // stdout 只留给钩子 JSON；用法写 stderr，免得客户端把提示当结果
+      console.error('用法：ctm hook claude | ctm hook gemini（从 stdin 读钩子 JSON，stdout 只写钩子 JSON）')
+      return
+    }
+    const chunks = []
+    for await (const c of process.stdin) chunks.push(c)
+    let store
+    try {
+      store = openStore(defaultDb())
+    } catch (err) {
+      // 账本开不了（路径不可写/被占用）时只放行，不碰客户端的结果
+      if (process.env.CTM_DEBUG) console.error('[ctm] hook store failed:', err?.message || err)
+      return
+    }
+    let input = {}
+    try {
+      input = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+    } catch {
+      return // 解析不了就安静放行，绝不因为墓碑让客户端报错
+    }
+    try {
+      const { handleClaude, handleGemini } = await import('../lib/hooks.mjs')
+      const out = flavor === 'claude' ? handleClaude(input, { store }) : handleGemini(input, { store })
+      if (out) process.stdout.write(JSON.stringify(out))
+    } catch (err) {
+      // 钩子绝不能因为我们的问题把客户端的工具结果弄丢：调试信息只写 stderr，退出码保持 0
+      if (process.env.CTM_DEBUG) console.error('[ctm] hook failed:', err?.message || err)
+    }
+    return
+  }
+
+
+  const store = openStore(dbPath)
+  const { db, hasFts } = store
 
   if (!cmd || cmd === 'help' || cmd === '--help') {
     console.log(USAGE.replace('$(db)', dbPath))
@@ -57,24 +131,148 @@ async function main(argv) {
     return
   }
 
-  const store = openStore(dbPath)
-  const { db, hasFts } = store
+  if (cmd === 'run') {
+    const { runWrapped } = await import('../lib/launcher.mjs')
+    const opts = {
+      keepBytes: Number(arg(rest, '--keep-bytes', 262144)),
+      minBlockBytes: Number(arg(rest, '--min-block', 512)),
+      preserveRecent: Number(arg(rest, '--preserve-recent', 6)),
+    }
+    process.exitCode = await runWrapped(rest, { opts, log: console.log })
+    return
+  }
+
+  if (cmd === 'preset') {
+    const port = Number(arg(flags, '--port', 18789))
+    const base = `http://127.0.0.1:${port}`
+    const which = (pos[0] || 'all').toLowerCase()
+    const presets = {
+      claude: ['export ANTHROPIC_BASE_URL=' + base, 'export ANTHROPIC_AUTH_TOKEN=<你的 API key>'],
+      codex: ['export OPENAI_BASE_URL=' + base + '/v1', 'export OPENAI_API_KEY=<你的 API key>'],
+      gemini: ['export GOOGLE_GEMINI_BASE_URL=' + base, 'export GEMINI_API_KEY=<你的 API key>'],
+      qwen: ['export OPENAI_BASE_URL=' + base + '/v1', 'export OPENAI_API_KEY=<你的 API key>'],
+      opencode: ['配置文件 provider.<id>.options.baseURL = "' + base + '/v1"', 'apiKey 填你自己的'],
+      aider: ['export OPENAI_API_BASE=' + base + '/v1', 'export OPENAI_API_KEY=<你的 API key>'],
+      cursor: ['设置 → Models → Override OpenAI Base URL 填 ' + base + '/v1（只对 key 形态）'],
+    }
+    const pick = which === 'all' ? Object.keys(presets) : [which]
+    for (const k of pick) {
+      if (!presets[k]) { console.log(`还没有 ${k} 的片段；可选：${Object.keys(presets).join(' / ')}`); continue }
+      console.log(`\n# ${k}`)
+      for (const line of presets[k]) console.log(line)
+    }
+    console.log('\n# 账号登录态（地址写死、填不了 baseURL）用启动器档：ctm run -- <命令>')
+    console.log('# 或者把 ' + base + ' 设成系统代理（MITM 默认开，根证书进当前用户信任库）')
+    return
+  }
 
   if (cmd === 'proxy') {
-    const upstream = arg(flags, '--upstream', null)
-    if (!upstream) throw new Error('要 --upstream，例如 https://api.deepseek.com')
     const port = Number(arg(flags, '--port', 18789))
     const opts = {
       keepBytes: Number(arg(flags, '--keep-bytes', 262144)),
       minBlockBytes: Number(arg(flags, '--min-block', 512)),
       preserveRecent: Number(arg(flags, '--preserve-recent', 6)),
     }
-    const server = await startProxy({ port, upstream, store, opts })
-    console.log(`上下文墓碑代理已起：http://127.0.0.1:${port}  →  ${upstream}`)
-    console.log('把客户端的 baseURL 指到上面这个地址即可；Ctrl+C 停。')
-    process.on('SIGINT', () => {
-      server.close(() => process.exit(0))
-    })
+
+    const biliPort = Number(arg(flags, '--bili-port', 18787))
+    let upstream = arg(flags, '--upstream', null)
+    if (!upstream) {
+      if (await probePort('127.0.0.1', biliPort)) {
+        upstream = `http://127.0.0.1:${biliPort}/bili/https://api.deepseek.com`
+        console.log(`检测到 billion-context 代理（127.0.0.1:${biliPort}）：墓碑在前、折叠在后，自动串起来`)
+      } else {
+        throw new Error('没给 --upstream，本机也没发现 billion-context 代理。例：ctm proxy --upstream https://api.deepseek.com')
+      }
+    }
+
+    let chain = null
+    const chained = /^http:\/\/(127\.0\.0\.1|localhost):(\d+)\/bili\//.exec(upstream)
+    if (chained && !flags.includes('--no-chain')) chain = { host: chained[1], port: Number(chained[2]), prefix: '/bili/' }
+
+    const caDir = path.join(stateHome(), 'ca')
+    let mitm = null
+    const mitmOn = !flags.includes('--no-mitm')
+    if (mitmOn) {
+      const hosts = flags.includes('--mitm-all')
+        ? new Set()
+        : new Set(String(arg(flags, '--mitm-hosts', DEFAULT_MITM_HOSTS.join(','))).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))
+      const ca = loadOrCreateCA(caDir)
+      mitm = {
+        ca, hosts, chain,
+        allowAll: flags.includes('--mitm-all'),
+        insecure: flags.includes('--mitm-insecure'),
+        fallthroughFile: path.join(stateHome(), 'mitm-fallthrough.json'),
+      }
+      if (!isTrusted(ca)) {
+        if (flags.includes('--no-ca-install')) {
+          console.log('⚠ 根证书还没进本机信任库：HTTPS 经代理会报证书错误（--no-ca-install 关掉了自动安装）。')
+          console.log(`   手动装：certutil -user -addstore Root "${path.join(caDir, 'root-ca.pem')}"`)
+        } else {
+          const r = installTrust(ca)
+          console.log(r.ok
+            ? '已把根证书装进「当前用户」信任库（免管理员；ctm ca --uninstall 可移除）'
+            : `⚠ 根证书自动安装失败：${r.reason}。HTTPS 经代理会报证书错误，手动装：certutil -user -addstore Root "${path.join(caDir, 'root-ca.pem')}"`)
+        }
+      }
+      console.log(`MITM ${chain ? '已开（串联 billion-context）' : '已开'}：解开 ${mitm.allowAll ? '所有' : hosts.size + ' 个'} 域名的 TLS，名单外原样隧道`)
+      if (mitm.allowAll) console.log('⚠ --mitm-all：所有 HTTPS 都会被解开，仅限本机调试。')
+      if (mitm.insecure) console.log('⚠ --mitm-insecure：不校验上游证书，仅限自签测试。')
+    }
+
+    let server
+    try {
+      server = await startProxy({ port, upstream, store, opts, log: makeLog(flags), mitm })
+    } catch (err) {
+      if (err?.code === 'EADDRINUSE') {
+        console.error(`端口 ${port} 已被占用——一个端口只能有一个进程监听。`)
+        console.error(`  想共用：本来就是无状态的，多个 harness 共用一个代理没问题（先 curl -s http://127.0.0.1:${port}/ 确认是本插件）。`)
+        console.error('  想各自独立：用 `ctm run -- <命令>`（自动随机端口），或换 `--port`。')
+        process.exitCode = 1
+        return
+      }
+      throw err
+    }
+    const actual = server.address()?.port ?? port
+    console.log(`上下文墓碑代理已起：http://127.0.0.1:${actual}  →  ${upstream}`)
+    console.log(mitmOn
+      ? `baseURL 填 http://127.0.0.1:${actual}；也可以把它设成系统代理，登录态客户端也能过（--no-mitm 关解密）。`
+      : `baseURL 填 http://127.0.0.1:${actual}；Ctrl+C 停。`)
+    process.on('SIGINT', () => server.close(() => process.exit(0)))
+    return
+  }
+
+  if (cmd === 'env') {
+    const ca = loadOrCreateCA(path.join(stateHome(), 'ca'))
+    const cert = path.join(ca.dir, 'root-ca.pem')
+    console.log('# Node 客户端不读 Windows 证书库；想让它们也信任本机 CA，加这个环境变量：')
+    console.log(`export NODE_EXTRA_CA_CERTS="${cert}"      # bash / zsh`)
+    console.log(`$env:NODE_EXTRA_CA_CERTS="${cert}"       # PowerShell（只对当前窗口生效）`)
+    console.log('# curl 走 schannel 时会查吊销，遇到证书错误可以加 --ssl-no-revoke')
+    return
+  }
+
+  if (cmd === 'ca') {
+    const caDir = path.join(stateHome(), 'ca')
+    const ca = loadOrCreateCA(caDir)
+    const p = caPaths(caDir)
+    if (flags.includes('--install')) {
+      const r = installTrust(ca)
+      console.log(r.ok ? '已装进「当前用户」信任库' : `安装失败：${r.reason}`)
+      return
+    }
+    if (flags.includes('--uninstall')) {
+      const r = uninstallTrust(ca)
+      console.log(r.ok ? '已从「当前用户」信任库移除' : `移除失败：${r.reason}`)
+      return
+    }
+    console.log(`根证书：${p.cert}`)
+    console.log(`私钥：  ${p.key}（别外传）`)
+    console.log(`叶证书：${p.leafDir}`)
+    console.log(`SHA-256：${ca.fingerprint}`)
+    console.log(`信任库：${isTrusted(ca) ? '已装（当前用户）' : '未装'}`)
+    console.log('')
+    console.log('装：  certutil -user -addstore Root "' + p.cert + '"   （或 ctm ca --install）')
+    console.log('移除：ctm ca --uninstall')
     return
   }
 

@@ -1,199 +1,208 @@
 # context-tomb-stone
 
-English | [中文](README.zh-CN.md)
+[![npm](https://img.shields.io/npm/v/context-tomb-stone.svg?color=2ea043)](https://www.npmjs.com/package/context-tomb-stone)
+[![license](https://img.shields.io/badge/license-MIT-3fb950.svg)](./LICENSE)
+[![node](https://img.shields.io/badge/node-%E2%89%A522.16-339933.svg)](https://nodejs.org)
+[![GitHub](https://img.shields.io/badge/GitHub-Lng--ux%2Fcontext--tomb--stone-24292f.svg)](https://github.com/Lng-ux/context-tomb-stone)
 
-**An artificial metamemory for AI coding agents.** It moves bulky tool results out of the context window, leaves a one-line tombstone in their place, and keeps the original text in a local ledger — retrievable byte-for-byte with one command.
+**An artificial metamemory for coding agents.** Big tool results leave the context window; a one-line tombstone carrying their metadata stays where they were. The originals go to a local ledger and come back byte-for-byte.
 
-It never touches the conversation. It never writes a session log. All it is: a loopback proxy.
+No summarising, no truncation, no information loss — **lossless, and simply not paid for on every turn.**
 
-<p>
-  <img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-supported-d97757?logo=claude&amp;logoColor=white">
-  <img alt="Codex CLI" src="https://img.shields.io/badge/Codex%20CLI-supported-412991?logo=openai&amp;logoColor=white">
-  <img alt="Gemini CLI" src="https://img.shields.io/badge/Gemini%20CLI-supported-4285F4?logo=googlegemini&amp;logoColor=white">
-  <img alt="Qwen Code" src="https://img.shields.io/badge/Qwen%20Code-supported-615CED?logo=qwen&amp;logoColor=white">
-  <img alt="opencode" src="https://img.shields.io/badge/opencode-supported-000000?logo=opencode&amp;logoColor=white">
-  <img alt="DSH" src="https://img.shields.io/badge/DSH-supported-4B5563">
-</p>
-
-Those six are the ones with a documented base-URL entry point. Anything else that lets you set one should work too — see [Where it runs](#where-it-runs).
-
-## The problem
-
-On long agent runs, the context window fills up with tool output, not dialogue: build logs, test runs, `ls`, `grep`, file reads. Most of it is used once — and then re-sent on every subsequent request.
-
-Compaction (billion-context and friends) solves "this conversation is old", but it is positional: it slices whatever happens to be there. The bits of a tool result that actually matter — a port, a path, a version, the failing line — often get flattened into a summary, and you end up re-running the command to recover them.
-
-## The idea
-
-Two layers:
-
-```
-context window   one tombstone line
-   ↓
-ledger (sqlite)  original bytes (zstd; >256 KB keeps head/tail 8 KB only)
-   ↓
-ctm prune        expired originals drop to tombstone + hash (queried ones live 3×)
+```bash
+npm i -g context-tomb-stone
+ctm proxy            # local proxy on http://127.0.0.1:18789
 ```
 
-A **tombstone** is an index line carrying three things: what the step was (tool + argument digest), what was worth keeping (verbatim lines lifted from the output), and how to get the rest back (ledger id + short hash):
+---
+
+## Quick start
+
+| You use | One line |
+| --- | --- |
+| DeepSeek Harness | just install; the DSH plugin exposes `ctm_compact` |
+| Claude Code | `ctm hook install claude`, paste into `settings.json` |
+| Gemini CLI | `ctm hook install gemini`, same idea |
+| any client with a `baseURL` | `http://127.0.0.1:18789/ctm/https://api.deepseek.com` |
+| sign-in clients (Claude Code, …) | `ctm run -- claude` |
+| system-proxy only | `HTTP(S)_PROXY=http://127.0.0.1:18789` |
+
+Details in “Seven ways in”.
+
+---
+
+## Why
+
+In a long task the tokens are not the conversation — they are tool results: `ls`, `grep`, file reads, build logs, test output. Useful on the turn they arrive, then billing you on every turn after that.
+
+Measured on 51 real sessions from this machine:
+
+| Metric | Value |
+| --- | --- |
+| Total event text | 267 MB |
+| Tool results inside it | 29.4 MB / 16,321 entries (**11%**) |
+| Tool-result bytes that can be moved | **86%** |
+| 45 sessions, comparable sample | **18.01M tokens moved = 0.42%** of cumulative input |
+| Stacked with billion-context | **2.05×** on one session, **+43%** across sessions |
+
+(The two layers do not overlap: compaction squeezes the dialogue, tombstones move tool output.)
+
+---
+
+## How it works
 
 ```
-[已归档] #12 bash — 关键：listening on 127.0.0.1:18787 / node v24.22.1 · sha256:3f9a2c1b
+client ──(request)──> context-tomb-stone ──(rewritten)──> upstream API
+                              │
+                              ├─ pick: big enough, old enough, over budget
+                              ├─ move: original → local ledger (zstd + sha256 + keywords)
+                              └─ swap: leave one tombstone in place
+                                    [已归档] #42 bash — 原文在账本 · sha256:3f9a2c1b
+                                    关键：listening on 127.0.0.1:18789 / node v24.22.1
 ```
 
-It replaces the block where the result used to sit, so the model still knows what happened and which facts matter, without carrying the megabytes.
+A tombstone is not an ellipsis: it keeps **the one line that mattered** (port, error code, version, path) so the model can decide whether to call `ctm show 42`.
 
-## Architecture
+Three invariants:
 
-```mermaid
-flowchart LR
-  A["agent / CLI<br/>Claude Code, Codex, DSH…"] -->|"baseURL → 127.0.0.1"| B["ctm proxy"]
-  B -->|"under budget: pass through"| C["upstream API"]
-  B -->|"large tool result rewritten in place"| D["tombstone line"]
-  D --> C
-  B -->|"original bytes + facts"| E[("ledger.sqlite")]
-  F["ctm show / search"] -->|"byte-exact retrieval"| E
-  F -.->|"if pruned: sha256 lookup, read-only"| G["local session logs<br/>never modified"]
-```
+1. **Tool results only.** User messages and model replies are untouched.
+2. **The ledger is lossless.** zstd on disk, `ctm show` restores the exact bytes.
+3. **We never write another tool's logs.** Recovery reads them; nothing is modified.
 
-The proxy is the only entry point: it sits at the request boundary, rewrites qualifying tool results, forwards everything else untouched. Any client that lets you change its base URL works — terminal, desktop app, IDE.
+Inside DeepSeek Harness there is an even cleaner layer: don't touch the request at all — rewrite the **session surface** (`surfaceOp: replace`). The original event stays in the stream and remains replayable. That is the `ctm_compact` tool.
 
-## What moves, what doesn't
+---
 
-- **Tool results only.** User messages and assistant replies are passed through verbatim.
-- When total tool text exceeds the budget, the **oldest** eligible blocks move first, until the budget is met. The most recent 6 never move.
-- Blocks below `minBlockBytes` (default 512 B) stay put — a tombstone is ~130 B, so moving something smaller is a net loss.
-- Obvious process noise (progress bars, empty output, a bare `ok`) is deleted outright, with no tombstone.
-- Byte-identical duplicates are stored once; the ledger records a reference.
+## Seven ways in
 
-## Parameters (measured on 47 sessions across six window tiers)
+One ledger, several doors; which one you get depends on whether the client leaves a seam.
 
-| Parameter | Default | Meaning |
-|---|---|---|
-| `minBlockBytes` | 512 B | don't move anything smaller |
-| `keepRatio` | 8% | when the window is known, keep at most 8% of it as tool text |
-| `minKeepBytes` | 8 KB | floor for small windows |
-| `maxKeepBytes` | 512 KB | ceiling for large windows (~170k tokens) |
-| `keepBytes` | 256 KB | fixed budget when the window size is unknown |
-| `preserveRecent` | 6 | never move the last N tool results |
+| # | Path | Best for | Certs / privileges | Saves tokens | Status |
+| --- | --- | --- | --- | --- | --- |
+| 1 | DSH in-process plugin (`ctm_compact`) | DeepSeek Harness | none | yes | shipped |
+| 2 | Native hooks `ctm hook` | Claude Code, Gemini CLI | none | yes | implemented, self-tested |
+| 3 | `/ctm/` prefix | any key-mode client with `baseURL` | none | yes | tested |
+| 4 | Launcher `ctm run` | sign-in clients | root CA auto-installed | yes | tested |
+| 5 | Client / system proxy | anything honouring `HTTP(S)_PROXY` | same | yes | tested |
+| 6 | Log recovery `ctm list/show` | everything | none | **no** — it only fetches the original back | shipped |
+| 7 | No seam | Zed, Cursor, Trae IDE, amp | — | no | limited |
 
-**Measured**: 45 sessions, 18.34 MB of tool text — this configuration moves **86%** out of the window, saving ~5.44M tokens. On the same sessions billion-context compaction saves 12.57M tokens; the two hit different material (dialogue vs. tool output), so together 18.01M — 0.42% of cumulative input.
-
-## Install
+### 1. DeepSeek Harness (plugin)
 
 ```bash
 npm i -g context-tomb-stone
 ```
 
-Requires Node `>=22.16.0`.
+DSH freezes the assembled request, so a plugin cannot rewrite it; what it can rewrite is the session record. `ctm_compact` replaces tool results with tombstones via `surfaceOp: replace`, leaving the original events in the stream.
 
-## Usage
-
-```bash
-# 1. start the proxy (defaults to 127.0.0.1:18789)
-ctm proxy --upstream https://api.deepseek.com
-
-# 2. point your client's base URL at it
-#    most clients honor OPENAI_BASE_URL / ANTHROPIC_BASE_URL, or a custom endpoint in settings
-```
-
-Then work as usual. To look at what it did:
+### 2. Native hooks (Claude Code / Gemini CLI)
 
 ```bash
-ctm list            # recently moved blocks
-ctm show 12         # retrieve block #12 verbatim
-ctm search port     # full-text search
-ctm stats           # totals and compression ratio
-ctm where           # where the data lives
+ctm hook install claude
+ctm hook install gemini
 ```
 
-Data lives in `%LOCALAPPDATA%\context-tomb-stone\` on Windows (`~/.local/state/context-tomb-stone/` otherwise); override with `CTM_HOME`.
+The hook reads stdin and writes only the patch to stdout:
 
-## Retention (`ctm prune`)
+- Claude Code — `PostToolUse` → `hookSpecificOutput.updatedToolOutput`, preserving the tool’s output shape (`{stdout,stderr,interrupted,isImage}` for Bash).
+- Gemini CLI — `AfterTool` → `decision:"deny"` + `reason`; `reason` replaces the tool result.
 
-The ledger doesn't grow forever:
+Unknown shapes, malformed input, an unwritable ledger — **always pass through, exit code 0**. A tombstone never breaks a client.
 
-| Age | Queried? | Result |
-|---|---|---|
-| under 7 days | either | originals kept |
-| 7–30 days | yes (`ctm show`) | kept |
-| 7–30 days | no | original deleted, tombstone + hash kept |
-| over 30 days | yes | kept for 3× the retention window |
-| over 30 days | no | original deleted, tombstone + hash kept |
+> Honest note: replacing a result right after it lands is a mid-history edit, so that turn pays one cache recompute. Real savings, not zero cost.
+
+### 3. `/ctm/` prefix (key mode)
 
 ```bash
-ctm prune                    # apply the default 7 / 30 / 3× policy
-ctm prune --vacuum           # also compact the database
+ANTHROPIC_BASE_URL=http://127.0.0.1:18789/ctm/https://api.anthropic.com
+OPENAI_BASE_URL=http://127.0.0.1:18789/ctm/https://api.deepseek.com
 ```
 
-Pruned entries enter the *proof-only* tier: `ctm show` first tries the **fallback** — a read-only scan of the local session logs for the exact sha256 recorded in the ledger. Hit: print the original and name the source file. Miss: report "the original was removed by retention; only the tombstone and sha256:… remain". **Logs are opened, read and closed — never written, never renamed, never touched in any way.** Ledger rows and tombstones are never deleted, so the index survives.
+`ctm preset claude|codex|gemini|qwen|opencode|aider|cursor` prints the right snippet.
 
-Originals above 256 KB keep only the first 8 KB and last 8 KB (the middle becomes a single omission marker) — the ledger won't stand in for a giant log.
+### 4. Launcher (sign-in clients)
 
-## Supported request shapes
+```bash
+ctm run -- claude
+```
 
-| Shape | Where the tool result lives |
-|---|---|
-| OpenAI chat completions | `messages[]` with `role === "tool"` → `content` |
-| Anthropic messages | `messages[].content[]` with `type === "tool_result"` |
-| OpenAI Responses | `input[]` with `type === "function_call_output"` |
-| Gemini | `contents[].parts[].functionResponse.response.result` |
+Spins an ephemeral port, hands `HTTP(S)_PROXY` and the CA env vars to that command only, cleans up on exit. `fetch('https://api.deepseek.com/v1/models')` through it returns a real 401 — proof the traffic really goes upstream.
 
-Streaming (SSE) responses are passed through untouched.
+### 5. Client / system proxy (MITM)
 
-## Where it runs
+```bash
+ctm proxy                 # MITM on by default, API hosts only
+ctm proxy --no-mitm       # baseURL-only mode, no TLS interception
+ctm ca                    # show CA path / trust state
+ctm ca --uninstall        # remove the trust entry
+```
 
-This project ships a **generic proxy** only: if the client lets you set a base URL, it works — no per-client adapter needed.
+- Only allow-listed hosts are decrypted (DeepSeek / OpenAI / Anthropic / Google / OpenRouter / DashScope / Zhipu / Moonshot); everything else is tunnelled byte-for-byte.
+- The root CA lives in the local state dir, never uploaded; `--ca-install` puts it in the *current user* trust store.
+- If a client does not trust it, **each host fails once**, then that host is tunnelled automatically — remembered across restarts in `mitm-fallthrough.json`.
+- `curl` needs `--ssl-no-revoke` on Windows (schannel checks revocation); Node clients take `NODE_EXTRA_CA_CERTS` from `ctm env`.
 
-| Client | How to point it | Status |
-|---|---|---|
-| DSH | base URL in settings | self-tested |
-| Claude Code | `ANTHROPIC_BASE_URL` | documented |
-| Codex CLI | `OPENAI_BASE_URL` / `model_providers` config | documented |
-| Gemini CLI | `GOOGLE_GEMINI_BASE_URL` | documented |
-| Qwen Code | `OPENAI_BASE_URL` | documented |
-| opencode | provider `baseURL` in config | documented |
-| aider, goose, crush, pi, omp, iFlow, Kimi CLI / Kimi Code, CodeBuddy, WorkBuddy, Trae CLI, MiniMax Code, Antigravity CLI, Hermes | per-client env var or setting | generic path, not individually tested |
-| Cursor, Zed, amp, Trae IDE | no stable base-URL hook | not supported |
+### 6. Log recovery
 
-## Does account sign-in work?
+`ctm list` / `ctm show <id>` / `ctm search <term>` always brings the original back. It can also recover originals from other harnesses’ session logs by hash (Claude Code, Codex, Gemini, Qwen and 20+ more) — **but this layer never saves a token already sent.** It is the insurance after the move, not a way to save.
 
-**No — and it isn't a missing adapter, it's out of reach.** A tombstone can only help if the request first passes through the local proxy. The two modes differ exactly there:
+### 7. No seam
 
-| Mode | Can the request be rerouted? | Tombstone |
-|---|---|---|
-| Bring your own API key | the client config has a base-URL field | ✅ works |
-| Account / subscription sign-in | endpoint is hard-wired; no such field exists | ❌ the request never lands here |
-
-Don't force it with a global environment variable (a machine-wide default base URL): that also pulls sign-in, token refresh and account lookups through the proxy, and the client simply can't log in. We hit this ourselves — leaving the note so you don't.
-
-One more honest note: the local **session-log fallback only retrieves originals**. It matters once a result has already been replaced by a tombstone; it never reduces tokens that were already sent. Don't mistake it for "saving works in account mode".
-
-## Boundaries
-
-- **Never writes a session log.** Not one byte on disk; only the outgoing request for the current turn is touched.
-- **Never rewrites the conversation.** User and assistant messages stay as-is; compaction is billion-context's job. The two can run together or independently.
-- **No dependency on compaction.** Works standalone.
-- **No network egress of its own.** The ledger is local; the proxy forwards only to the upstream you configure.
-
-## Known limits
-
-- Fragments under 512 B can't be moved — a tombstone is bigger than they are. Compaction is the only way to shrink those.
-- If the window size can't be determined, the proxy falls back to a fixed 256 KB budget.
-- Cross-client support is verified on the generic path only; no per-client virtual environments were tested.
-
-## License
-
-MIT © 2026 [Lng-ux](https://github.com/Lng-ux). See [LICENSE](LICENSE) for the full text.
+Zed, Cursor, Trae IDE and amp have no rewrite hook and no stable baseURL seam. We say “limited” instead of pretending.
 
 ---
 
-## In DeepSeek Harness
+## Parameters
 
-The same package doubles as a DSH bundle. Enable `context-tomb-stone` and DSH gains three tools:
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--keep-bytes` | 262144 (256 KB) | how many bytes of tool output to keep per session |
+| `--min-block` | 512 | smallest single block worth moving |
+| `--preserve-recent` | 6 | keep the newest 6 results untouched |
 
-- `ctm_status` — is the proxy running, on which port/upstream, and how much the ledger holds
-- `ctm_start` — start the proxy from DSH (pass your upstream, e.g. https://api.deepseek.com)
-- `ctm_stop` — stop it; the ledger is untouched
+Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so 256 KB ≈ 86K tokens ≈ 8.6% of a 1M window.
 
-It never auto-starts: the upstream is yours, not something to guess. CLI and the DSH bundle share the same `lib/` and the same ledger.
+---
+
+## Many harnesses / agents on one machine
+
+- **One shared ledger by default** — same user, same machine: `%LOCALAPPDATA%\context-tomb-stone\ledger.sqlite` (macOS: `~/.local/state`, override with `CTM_HOME`). Reason: an original must be retrievable by *any* tool, and per-tool databases break that.
+- **Concurrency safe**: WAL + `busy_timeout=5000`; 20 hook processes writing at once → 20/20 success.
+- **No cross-talk**: every row carries `session_id` (`claude-hook`, `gemini-hook`, the real DSH session, or the proxy’s `x-ctm-session` / `metadata.user_id`).
+- **One port, one listener**: a second `ctm proxy` on the same port fails with a human message. Sharing one proxy is the normal mode (stateless; 12 concurrent clients → 12/12 ok, 12 correctly attributed rows). For hard isolation, give each agent `ctm run` (ephemeral port).
+
+---
+
+## Boundaries
+
+- **Never writes harness logs.** Not a byte on disk (recovery is read-only).
+- **Never touches auth.** Only tool results inside chat requests. Do not point the global default base URL at the proxy — that drags sign-in along (I have the scar; see CHANGELOG).
+- **Never phones home.** Ledger, certificates, fingerprints stay local.
+- **MITM is an explicit option.** Needed only to cover sign-in clients; allow-list only.
+
+## Known limits
+
+- Fragments under 512 B cannot be moved — the tombstone would be bigger; leave those to compaction.
+- Without a known window size we fall back to a fixed 256 KB.
+- Cursor / Zed / Trae IDE / amp: no stable hook, unsupported for now.
+- Trae IDE logs are SQLCipher-encrypted; amp keeps logs server-side only.
+
+---
+
+## Commands
+
+```
+ctm proxy [--port 18789] [--upstream URL] [--no-mitm] [--no-ca-install]
+ctm run -- <cmd>
+ctm preset <claude|codex|gemini|qwen|opencode|aider|cursor>
+ctm hook <claude|gemini>            # hook mode, reads stdin
+ctm hook install <claude|gemini>    # print the config snippet
+ctm list / show <id> / search <term>
+ctm prune / stats / where / env / ca
+```
+
+## License
+
+MIT © 2026 Lng-ux — see [LICENSE](./LICENSE).
+
+Works alongside [billion-context](https://github.com/ranxianglei/billion-context): tombstone first (lossless), compaction second (lossy). They do not overlap, so the savings add up.

@@ -1,0 +1,13 @@
+# context-tomb-stone：把上下文墓碑接进 DSH
+#
+# 这个包里同时住着两样东西：
+#   · bin/ctm.mjs —— 独立 CLI（npm i -g context-tomb-stone）
+#   · lib/host.js —— DSH 宿主插件，在 DSH 里起停代理、看账本
+# 两者共用 lib/ 里同一套代码，数据也同一个账本。
+- insert:
+    - id: context-tomb-stone
+      name: context-tomb-stone
+    # 会话层墓碑（2026-12-02 00:1x 改成这条）：DSH 的请求深冻结、插件改不了，
+    # 所以在会话记录上用 surfaceOp 把工具结果换成墓碑；工具名 ctm_compact。
+    - id: ctm-inprocess
+      name: context-tomb-stone/inprocess

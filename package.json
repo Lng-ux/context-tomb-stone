@@ -1,9 +1,9 @@
 {
   "name": "context-tomb-stone",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": false,
   "type": "module",
-  "description": "An artificial metamemory: tiered-filters tool results out of the context window and leaves an in-place tombstone carrying metadata.",
+  "description": "人造元记忆：把大块工具结果搬出上下文窗口，原地留墓碑，原文进本地账本可原样取回。支持插件/钩子/前缀/启动器/MITM/日志兜底多种接入，可与 billion-context 联动",
   "keywords": [
     "memory",
     "context",
@@ -11,7 +11,13 @@
     "metamemory",
     "llm",
     "proxy",
-    "token"
+    "token",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "deepseek-harness",
+    "mitm",
+    "context-compression"
   ],
   "license": "MIT",
   "repository": {
@@ -28,16 +34,33 @@
   "files": [
     "bin",
     "lib",
+    "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",
     "LICENSE",
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node test/smoke.mjs && node test/rewrite.mjs && node test/e2e.mjs && node test/paths.mjs && node test/logs.mjs && node test/retention.mjs"
+    "test": "node test/smoke.mjs && node test/rewrite.mjs && node test/e2e.mjs && node test/paths.mjs && node test/logs.mjs && node test/retention.mjs && node tools/ctm-hook-test.mjs && node tools/ctm-prefix-test.mjs && node tools/ctm-concurrency-test.mjs"
   },
   "engines": {
-    "node": ">=22.16.0"
+    "node": ">=22.16.0",
+    "dsh": ">=0.2.1-rc.3"
   },
-  "author": "Lng-ux <300915483+Lng-ux@users.noreply.github.com>"
+  "author": "Lng-ux <300915483+Lng-ux@users.noreply.github.com>",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "main": "./lib/host.js",
+  "exports": {
+    ".": "./lib/host.js",
+    "./host": "./lib/host.js",
+    "./inprocess": "./lib/dsh-plugin.mjs",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "node-forge": "^1.4.4"
+  }
 }

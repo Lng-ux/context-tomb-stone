@@ -1,203 +1,211 @@
-# context-tomb-stone
+# 上下文墓碑 · context-tomb-stone
 
-[English](README.md) | 中文
+[![npm](https://img.shields.io/npm/v/context-tomb-stone.svg?color=2ea043)](https://www.npmjs.com/package/context-tomb-stone)
+[![license](https://img.shields.io/badge/license-MIT-3fb950.svg)](./LICENSE)
+[![node](https://img.shields.io/badge/node-%E2%89%A522.16-339933.svg)](https://nodejs.org)
+[![GitHub](https://img.shields.io/badge/GitHub-Lng--ux%2Fcontext--tomb--stone-24292f.svg)](https://github.com/Lng-ux/context-tomb-stone)
 
-**给 AI 编程 agent 的人造元记忆。** 它把占地方的工具结果搬出上下文窗口，在原地留一行「墓碑」做索引，原文存进本地账本——需要时凭一行命令原样取回。
+**人造元记忆。** 把上下文窗口里那些大块的、已经用过的工具结果搬出窗口，在原地留一行带元信息的墓碑；原文进本地账本，随时原样取回。
 
-不碰对话，不写任何会话日志。就一趟本机回环代理。
-
-<p>
-  <img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-supported-d97757?logo=claude&amp;logoColor=white">
-  <img alt="Codex CLI" src="https://img.shields.io/badge/Codex%20CLI-supported-412991?logo=openai&amp;logoColor=white">
-  <img alt="Gemini CLI" src="https://img.shields.io/badge/Gemini%20CLI-supported-4285F4?logo=googlegemini&amp;logoColor=white">
-  <img alt="Qwen Code" src="https://img.shields.io/badge/Qwen%20Code-supported-615CED?logo=qwen&amp;logoColor=white">
-  <img alt="opencode" src="https://img.shields.io/badge/opencode-supported-000000?logo=opencode&amp;logoColor=white">
-  <img alt="DSH" src="https://img.shields.io/badge/DSH-supported-4B5563">
-</p>
-
-这六家是官方文档里有明确 baseURL 入口的。其余客户端只要能改 baseURL 也应该能用，见「能装在哪」。
-
-## 问题
-
-agent 跑长任务时，上下文窗口里塞得最多的往往不是对话，是工具结果：构建日志、测试输出、`ls`、`grep`、读文件。它们只用一次，之后每轮请求都要重发一遍。
-
-折叠（billion-context 这类）解决「整段对话太老」，但它不区分内容——它按位置切，切到哪算哪。工具结果里那些**值钱的字**（端口、路径、版本号、报错行）经常跟着一起被压成一句概括，要用的时候只能重新跑一遍。
-
-## 做法
-
-三层：
-
-```
-上下文窗口        只留一行墓碑
-   ↓
-账本 sqlite       原文（zstd 压缩，超 256 KB 只存头尾各 8 KB）
-   ↓
-ctm prune         到期只留墓碑和哈希（查过的按 3 倍保留期留着）
-```
-
-**墓碑**是一行索引，带三样东西：原来是什么（工具 + 参数摘要）、值钱的是什么（从原文抄的关键行）、怎么找回（编号 + 短哈希）。例如：
-
-```
-[已归档] #12 bash — 关键：listening on 127.0.0.1:18787 / node v24.22.1 · sha256:3f9a2c1b
-```
-
-它写进请求里被搬走的位置，所以读到这里就知道「这一步干过什么、值钱的是哪几项」，不用回头翻原文。
-
-## 架构
-
-```mermaid
-flowchart LR
-  A["agent / CLI<br/>Claude Code、Codex、DSH…"] -->|"baseURL 指向 127.0.0.1"| B["ctm proxy"]
-  B -->|"没超预算：原样放行"| C["上游 API"]
-  B -->|"大块工具结果原地换掉"| D["墓碑一行"]
-  D --> C
-  B -->|"原文 + facts"| E[("ledger.sqlite")]
-  F["ctm show / search"] -->|"原样取回"| E
-  F -.->|"被清掉时：按 sha256 只读兜底"| G["本机会话日志<br/>从不修改"]
-```
-
-代理是唯一入口：它站在请求出口，看一遍 `messages`，把够格的工具结果换掉，再原样转发给上游。终端、桌面、IDE——只要客户端允许改 baseURL，就能用。
-
-兜底那条线是**只读**的：账本里的原文被保留期清掉之后，`ctm show` 会按 sha256 去本机会话日志里找；找到就打印，**一个字节都不写日志文件**。
-
-## 搬什么、不搬什么
-
-- **只看工具结果**；用户消息和模型回复原样放过。
-- 原文总量超过预算时，从**最老**的够格块开始搬，搬到剩预算为止；最近 6 条永远不动。
-- 单条小于门槛（默认 512 B）不搬——墓碑约 130 B，搬小的纯亏。
-- 明显过程垃圾（进度条、空结果、光秃秃的 `ok`）直接删，不留墓碑。
-- 同字节的重复输出只存一份，账本里记引用。
-
-## 参数（47 个会话、六个窗口档位实测）
-
-| 参数 | 默认 | 意思 |
-|---|---|---|
-| `minBlockBytes` | 512 B | 单条小于它的不搬 |
-| `keepRatio` | 8% | 能拿到窗口时，工具原文最多留窗口的 8% |
-| `minKeepBytes` | 8 KB | 小窗口的地板 |
-| `maxKeepBytes` | 512 KB | 大窗口的天花板（约 17 万 token） |
-| `keepBytes` | 256 KB | 拿不到窗口时的固定预算 |
-| `preserveRecent` | 6 | 最近 N 条工具结果永远不动 |
-
-**实测**：45 个会话、工具原文 18.34 MB，这套参数把 **86%** 搬出窗口，净省约 5.44M token。同一批会话里 billion-context 折叠省 12.57M token；两者省的不是同一块（折叠压对话、本项目压工具结果），合计 18.01M，占累计输入的 0.42%。
-
-## 安装
+不压扁、不摘要、不丢信息——**逐字节无损**，只是不在每一轮里重复付钱。
 
 ```bash
 npm i -g context-tomb-stone
+ctm proxy            # 起一个本地代理，基址 http://127.0.0.1:18789
 ```
-
-要求 Node `>=22.16.0`。
-
-## 使用
-
-```bash
-# 1. 起代理（默认 127.0.0.1:18789）
-ctm proxy --upstream https://api.deepseek.com
-
-# 2. 把客户端的 baseURL 指过去
-#    多数客户端认 OPENAI_BASE_URL / ANTHROPIC_BASE_URL，或设置里的自定义地址
-```
-
-然后照常用。想看看它干了什么：
-
-```bash
-ctm list            # 最近搬走了哪些块
-ctm show 12         # 取回 #12 的原文
-ctm search 端口     # 按关键词找
-ctm stats           # 总量、压缩比
-ctm where           # 数据在哪
-```
-
-数据默认在 `%LOCALAPPDATA%\context-tomb-stone\`（macOS/Linux `~/.local/state/context-tomb-stone/`），可用 `CTM_HOME` 改。
-
-## 保留期（`ctm prune`）
-
-账本不会无限长。规则：
-
-| 距现在 | 查过没有 | 结果 |
-|---|---|---|
-| 7 天内 | 都算 | 原文全留 |
-| 7–30 天 | 查过（`ctm show`） | 留 |
-| 7–30 天 | 没查过 | 删原文，留墓碑 + 哈希 |
-| 30 天后 | 查过 | 按 3 倍保留期继续留 |
-| 30 天后 | 没查过 | 删原文，留墓碑 + 哈希 |
-
-```bash
-ctm prune                    # 按默认 7 / 30 / ×3 清一遍
-ctm prune --vacuum           # 清完顺手压库
-```
-
-删了正文的条目进「只证明档」：`ctm show` 会告诉你「原文已被保留期清掉，只剩墓碑和 sha256:…」。**账本行和墓碑永远不删**，所以索引一直在。
-
-超过 256 KB 的原文只存头 8 KB + 尾 8 KB（中段换成一行省略标记）——账本不替巨型日志兜底全文。
-
-**兜底（只读）**：原文被保留期清掉之后，`ctm show` 会按账本里的 sha256 去**本机**会话日志里扫一遍，命中就打印出来，并标出来源文件。只读——打开、读完、关掉，不改日志一个字节；找不到才进「只证明档」。
-
-## 支持的请求体形状
-
-| 形状 | 工具结果在哪 |
-|---|---|
-| OpenAI chat completions | `messages[]` 里 `role === "tool"` 的 `content` |
-| Anthropic messages | `messages[].content[]` 里 `type === "tool_result"` |
-| OpenAI Responses | `input[]` 里 `type === "function_call_output"` |
-| Gemini | `contents[].parts[].functionResponse.response.result` |
-
-流式响应（SSE）原样透传，不改一个字。
-
-## 能装在哪
-
-本项目只提供**通用代理**：客户端能改 baseURL，就能用，不需要逐家适配。
-
-| 客户端 | 怎么指过去 | 状态 |
-|---|---|---|
-| DSH | 设置里的 baseURL | 已自测 |
-| Claude Code | `ANTHROPIC_BASE_URL` | 文档有入口 |
-| Codex CLI | `OPENAI_BASE_URL` / `model_providers` 配置 | 文档有入口 |
-| Gemini CLI | `GOOGLE_GEMINI_BASE_URL` | 文档有入口 |
-| Qwen Code | `OPENAI_BASE_URL` | 文档有入口 |
-| opencode | 配置里 provider 的 `baseURL` | 文档有入口 |
-| aider、goose、crush、pi、omp、iFlow、Kimi CLI / Kimi Code、CodeBuddy、WorkBuddy、Trae CLI、MiniMax Code、Antigravity CLI、Hermes | 各家环境变量或设置项，名字不同 | 通用路径，未逐家实测 |
-| Cursor、Zed、amp、Trae IDE | 没有稳定的 baseURL 钩子 | 暂不支持 |
-
-## 账号登录态能用吗？
-
-**不能。不是没适配，是够不着。** 墓碑要起作用，前提是请求先经过本机——而这两形态差在「请求能不能改道」：
-
-| 形态 | 请求能不能改道 | 墓碑 |
-|---|---|---|
-| 用自己的 API key | 客户端配置里有 baseURL 这一栏 | ✅ 可用 |
-| 账号登录 / 订阅登录 | 聊天地址写死在实现里，配置里没有这一栏 | ❌ 请求不经过本机，改不到 |
-
-别用「全局默认地址」这类环境变量硬指过去：它会把登录、续期、账号查询的请求一起拐进代理，客户端直接登不上。我们踩过这个坑，写在这里，省得别人再踩。
-
-还有一句实话：本机的**会话日志兜底只负责「取回原文」**——原文已经被换成墓碑时才有意义。它不减少任何已经发出去的 token，别把兜底当成「账号态也能省」。
-
-## 边界
-
-- **不写任何会话日志**：磁盘上一个字节都不改，只动这一轮发出去的请求体。
-- **不改对话**：用户消息和模型回复原样保留；折叠交给 billion-context，两者可并存、可单用。
-- **不依赖折叠**：没装折叠插件也能单独跑。
-- **不联网**：账本在本机，代理只转发到你自己填的上游。
-
-## 已知限制
-
-- 512 B 以下的碎片搬不动——墓碑比它还大；这部分只能靠折叠。
-- 窗口大小拿不到时会退回固定 256 KB。
-- 各客户端「能不能装」目前只验了通用路径，没逐家跑虚拟环境。
-
-## 许可
-
-MIT © 2026 [Lng-ux](https://github.com/Lng-ux)。完整协议见 [LICENSE](LICENSE)。
 
 ---
 
-## 在 DSH 里用
+## 一分钟上手
 
-同一个包也是 DSH 的 bundle。装上并启用 `context-tomb-stone` 之后，DSH 里多三个工具：
+| 你在用什么 | 一行命令 |
+| --- | --- |
+| DeepSeek Harness | 装包即可（DSH 插件自动挂上），再用 `/ctm` 的 `ctm_compact` |
+| Claude Code | `ctm hook install claude` 会把钩子片段打出来，贴进 `settings.json` |
+| Gemini CLI | `ctm hook install gemini`，同上 |
+| 能填 baseURL 的客户端 | baseURL 写 `http://127.0.0.1:18789/ctm/https://api.deepseek.com` |
+| 登录态客户端（Claude Code 等） | `ctm run -- claude`（起完自动清理） |
+| 只能设系统代理的 | `HTTP(S)_PROXY=http://127.0.0.1:18789` |
 
-- `ctm_status` —— 代理在不在跑、端口/上游、账本里搬了多少块
-- `ctm_start` —— 在 DSH 里起代理（传入上游地址，例如 https://api.deepseek.com）
-- `ctm_stop` —— 停代理，账本不动
+细节在下面「七种接入方式」。
 
-不自动启动：上游是你自己的，不该替你猜。CLI 和 DSH 插件共用同一份 `lib/`、同一个账本。
+---
+
+## 为什么需要它
+
+一次长任务里，真正占 token 的不是对话，是工具结果：`ls`、`grep`、读文件、构建日志、测试输出。它们在回来的那一轮有用，之后就只是一直躺在上下文里，每一轮都要重新付一遍输入费。
+
+本机 51 个真实会话的统计：
+
+| 指标 | 数值 |
+| --- | --- |
+| 全部事件文本 | 267 MB |
+| 其中工具结果 | 29.4 MB / 16,321 条（**11%**） |
+| 单会话里能被搬走的工具原文 | **86%** |
+| 45 个会话、可比样本 | 搬走 **18.01M token**，等于这批会话累计输入的 **0.42%** |
+| 与 billion-context 折叠叠加 | 单会话省 **2.05×**（28.8 万 vs 14.0 万），跨会话整体 **+43%** |
+
+（两条路不重合：折叠压的是对话，墓碑搬的是工具结果。）
+
+---
+
+## 它怎么工作
+
+```
+客户端 ──(请求)──> 上下文墓碑 ──(改写后的请求)──> 上游 API
+                        │
+                        ├─ 选：谁够大、谁老了、谁还在预算内
+                        ├─ 搬：原文写进本地账本（zstd + sha256 + 关键词）
+                        └─ 换：原地留一行墓碑
+                              [已归档] #42 bash — 原文在账本 · sha256:3f9a2c1b
+                              关键：listening on 127.0.0.1:18789 / node v24.22.1
+```
+
+墓碑不是「省略号」：它带着**当轮真正有用的那一行**（端口、错误码、版本号、文件路径），模型据此决定要不要 `ctm show 42`。
+
+三条不变量：
+
+1. **只碰工具结果**。用户消息、模型回复原样不动。
+2. **账本无损**。原文 zstd 压缩存盘，`ctm show` 逐字节还原。
+3. **账本自己管自己**。不写任何 harness 的会话日志；要读也只读。
+
+在 DSH 里还有一层更干净的实现：不改请求，直接改**会话表面**（`surfaceOp: replace`），原事件仍在事件流里，随时可回放——这就是 `ctm_compact` 工具。
+
+---
+
+## 七种接入方式
+
+同一个账本，七条路；能走哪条取决于客户端有没有留下一个可改写的缝。
+
+| # | 方式 | 适合 | 要证书/权限 | 省 token | 状态 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | DSH 进程内插件（`ctm_compact`） | DeepSeek Harness | 无 | 是 | 已发布 |
+| 2 | 原生钩子 `ctm hook` | Claude Code、Gemini CLI | 无 | 是 | 已实现、自测通过 |
+| 3 | `/ctm/` 前缀 | 任何能填 `baseURL` 的 key 形态 | 无 | 是 | 已实测 |
+| 4 | 启动器 `ctm run` | 登录态客户端 | 自动装根证书 | 是 | 已实测 |
+| 5 | 客户端/系统代理 | 能读 `HTTP(S)_PROXY` 的 | 同上 | 是 | 已实测 |
+| 6 | 日志兜底 `ctm list/show` | 全部（含读不了日志的降级） | 无 | **否**，只把原文取回 | 已发布 |
+| 7 | 无接入点 | Zed、Cursor、Trae IDE、amp | — | 否 | 受限 |
+
+### 1. DeepSeek Harness（插件，推荐）
+
+```bash
+npm i -g context-tomb-stone
+# 在 DSH 里执行 ctm_compact，或让它按预算自动搬
+```
+
+DSH 的模型请求是深冻结的，插件改不了请求体；能改的是会话记录本身。`ctm_compact` 用 `surfaceOp: replace` 把工具结果换成墓碑，原事件仍在事件流里。
+
+### 2. 原生钩子（Claude Code / Gemini CLI）
+
+```bash
+ctm hook install claude    # 打印片段，贴进 settings.json
+ctm hook install gemini
+```
+
+钩子读 stdin、只把改动写回 stdout：
+
+- Claude Code：`PostToolUse` → `hookSpecificOutput.updatedToolOutput`，保持工具原本的输出形状（Bash 是 `{stdout,stderr,interrupted,isImage}`）。
+- Gemini CLI：`AfterTool` → `decision:"deny"` + `reason`，`reason` 替换工具结果。
+
+认不出的形状、解析失败、账本打不开——**一律原样放行、退出码 0**，绝不因为墓碑让客户端报错。
+
+> 实话：钩子是在结果刚回来的那一刻改的，属于「改中段」，那一轮要付一次缓存重算。省 token 是真的，但不是零成本。
+
+### 3. `/ctm/` 前缀（key 形态）
+
+```bash
+# Anthropic 风格
+ANTHROPIC_BASE_URL=http://127.0.0.1:18789/ctm/https://api.anthropic.com
+# OpenAI 兼容
+OPENAI_BASE_URL=http://127.0.0.1:18789/ctm/https://api.deepseek.com
+```
+
+`ctm preset claude|codex|gemini|qwen|opencode|aider|cursor` 会直接把该填的片段打出来。
+
+### 4. 启动器（登录态客户端）
+
+```bash
+ctm run -- claude
+```
+
+临时起一个随机端口的代理，把 `HTTP(S)_PROXY` 和证书变量只塞给这条命令；退出即清理。DeepSeek 的 `/v1/models` 经它返回真 401 —— 说明转发确实经过上游，不是假通。
+
+### 5. 客户端/系统代理（MITM）
+
+```bash
+ctm proxy                 # 默认开 MITM，只解常用 API 域名
+ctm proxy --no-mitm       # 只跑 baseURL 转发，不解 TLS
+ctm ca                    # 看根证书路径与是否已信任
+ctm ca --uninstall        # 移除信任
+```
+
+- 只解名单内域名（DeepSeek/OpenAI/Anthropic/Google/OpenRouter/百炼/智谱/Moonshot），名单外一律原样隧道。
+- 根证书只存本机状态目录，不联网、不上传；`--ca-install` 才装进「当前用户」信任库。
+- 客户端不信任根证书时：**每个域名只失败一次**，之后该域名自动走隧道（`mitm-fallthrough.json` 记住，跨重启有效）。
+- `curl` 报 `CRYPT_E_NO_REVOCATION_CHECK` 加 `--ssl-no-revoke`；Node 客户端用 `ctm env` 拿 `NODE_EXTRA_CA_CERTS` 的写法。
+
+### 6. 日志兜底
+
+`ctm list` / `ctm show <id>` / `ctm search <词>`：原文永远取得回来。它也支持从别的 harness 的会话日志里按哈希找回原文（Claude Code、Codex、Gemini、Qwen 等 20+ 家）——**但这一层不省任何已经发出去的 token**，它只是「搬家之后还能取回来」的保险。
+
+### 7. 没有接入点的
+
+Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没有稳定的 baseURL 钩子。我们不假装支持：它们在 README 里就是「受限」。
+
+---
+
+## 参数
+
+| 参数 | 默认 | 含义 |
+| --- | --- | --- |
+| `--keep-bytes` | 262144（256 KB） | 整个会话里工具结果保留多少字节 |
+| `--min-block` | 512 | 单条至少多大才值得搬 |
+| `--preserve-recent` | 6 | 最近 6 条工具结果不动（多数时候还要用） |
+
+预算规则：`keep = clamp(8 KB, 8% × 窗口, 512 KB)`。1 KB ≈ 335 token，所以 256 KB ≈ 8.6 万 token ≈ 百万窗口的 8.6%。
+
+---
+
+## 多 harness / 多 agent 同一台机器
+
+- **账本默认共用一本**：同一个用户、同一台机器，`%LOCALAPPDATA%\context-tomb-stone\ledger.sqlite`（macOS `~/.local/state`，可用 `CTM_HOME` 覆盖）。理由很简单：原文要能被任意工具取回来，分库就取不回了。
+- **并发安全**：WAL + `busy_timeout=5000`；实测 20 个钩子进程同时写 → 20/20 成功。
+- **不会串来源**：账本记 `session_id`（`claude-hook` / `gemini-hook` / 真实 DSH 会话 / 代理的 `x-ctm-session` 或 `metadata.user_id`）。
+- **一个端口只能一个进程监听**：第二个 `ctm proxy` 同端口会明确报错；共用一个代理是正常用法（无状态，实测 12 客户端并发 12/12 成功、12 条账本各归各的会话）。想彻底分开就每个 agent 用 `ctm run`（随机端口）。
+
+---
+
+## 边界
+
+- **不写任何 harness 的会话日志**：磁盘上一个字节都不改（日志兜底只读）。
+- **不动认证**：只改聊天请求里的工具结果；登录/续期走原路。别用全局环境变量把默认地址整个指过来——那会把认证一起带走（我踩过，见 CHANGELOG）。
+- **不联网**：账本、证书、指纹全在本机；代理只转发到你填的上游。
+- **MITM 是显式可选项**：要覆盖登录态才需要，且只解名单内域名。
+
+## 已知限制
+
+- 512 B 以下的小碎片搬不动——墓碑比它还大，交给折叠。
+- 拿不到窗口大小时退回固定 256 KB。
+- Cursor / Zed / Trae IDE / amp 没有稳定钩子，暂不支持。
+- Trae IDE 的日志是 SQLCipher 加密的，读不了；amp 只存服务端。
+
+---
+
+## 命令速查
+
+```
+ctm proxy [--port 18789] [--upstream URL] [--no-mitm] [--no-ca-install]
+ctm run -- <命令>
+ctm preset <claude|codex|gemini|qwen|opencode|aider|cursor>
+ctm hook <claude|gemini>            # 钩子模式，读 stdin
+ctm hook install <claude|gemini>    # 打印配置片段
+ctm list / show <id> / search <词>
+ctm prune / stats / where / env / ca
+```
+
+## 许可
+
+MIT © 2026 Lng-ux，见 [LICENSE](./LICENSE)。
+
+与 [billion-context](https://github.com/ranxianglei/billion-context) 可叠加：墓碑在前（无损），折叠在后（有损）。两者不重合，能相加。

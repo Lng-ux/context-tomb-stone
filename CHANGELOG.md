@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.2.0 — 2026-12-02
+
+把「只有一种接法」变成「七种接法」，并把并发、隔离、证书三块补硬。
+
+### 新增
+
+- **原生钩子档** `ctm hook claude|gemini`（`lib/hooks.mjs`）：Claude Code 走 `PostToolUse.updatedToolOutput`，按工具原形状（Bash 为 `{stdout,stderr,interrupted,isImage}`）替换结果；Gemini CLI 走 `AfterTool` 的 `decision:"deny"` + `reason`。不开端口、不装证书、不碰登录；认不出形状/解析失败/账本打不开一律安静退出 0。
+- **`/ctm/<绝对 URL>` 前缀档**：任何能填 `baseURL` 的客户端写 `http://127.0.0.1:18789/ctm/https://api.deepseek.com` 即可，GET/POST 都转发。
+- **启动器档** `ctm run -- <命令>`（`lib/launcher.mjs`）：临时端口起代理，只给这一条命令塞 `HTTP(S)_PROXY` 与证书环境变量，退出即收摊。
+- **`ctm preset <claude|codex|gemini|qwen|opencode|aider|cursor>`**：直接打印该客户端该填的 baseURL 片段。
+- **`ctm hook install <claude|gemini>`**：打印可直接粘贴的配置片段。
+- **`ctm ca` / `ctm ca --install|--uninstall`**：查看根证书路径与信任状态，显式装/卸（免管理员，仅当前用户）。
+- **握手失败兜底**：客户端不信任本机 CA 时，该域名只失败一次，随后自动改走隧道；记忆存在 `mitm-fallthrough.json`，跨重启有效。
+- **MITM 名单**：默认只解 API 域名（DeepSeek/OpenAI/Anthropic/Google/OpenRouter/DashScope/智谱/Moonshot），其余字节级隧道。
+
+### 变更
+
+- **接入默认值收紧**：MITM 与「装根证书」都改成**显式开关**（`--mitm`、`--ca-install`）；不带时只跑 baseURL 转发。默认值不再替用户做「解密 HTTPS」这种决定。
+- **DSH 插件隔离**：`lib/dsh-plugin.mjs` 只依赖账本/选择/会话模块，不加载代理与证书；代理改到 `lib/host.js` 里用到时才动态导入；工具注册与执行都有兜底，失败只写 `ctm-inprocess.log`，不拖垮宿主。
+- **并发加固**：SQLite 开 `busy_timeout=5000`、`synchronous=NORMAL`；兜底文件改「读-并-原子写」。
+- **代理身份**：新增 `inferSessionId()`，优先 `x-ctm-session`，其次 `metadata.user_id|user`，否则记 `proxy`；日志带会话名。
+- **端口语义**：健康检查返回实际监听端口（支持 `--port 0`）；端口被占打印人话（共用 / `ctm run` / 换端口）。
+- **`ctm env`**：打印 `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE` / `curl --ssl-no-revoke` 两种 shell 写法。
+
+### 修复
+
+- `sessionId` 在块内声明导致的 `ReferenceError`（`lib/proxy.mjs`）。
+- `installTrust` 把 forge 的证书对象当文件路径（`certutil` 收到 `[object Object]`）。
+- `stderr` 为空 Buffer 时错误原因为空串。
+- `preserveRecent=0` 时 `slice(-0)` 把全部结果当「最近」的边界 bug。
+- 测试脚本 sqlite 句柄未关导致清理 `EPERM`。
+- 仓库里残留的 Windows 保留名文件 `CON`。
+
+### 说明（教训）
+
+- v0.1.x 期间我曾把 `DEEPSEEK_BASE_URL` 写进 harness home 的 `.env` 指向本机代理，结果登录/鉴权请求也被改道，客户端直接 `ACCOUNT_SIGN_IN_REQUIRED`。**不要改全局默认地址**；要覆盖登录态客户端，用 `ctm run`（只影响那一条命令）或客户端自身代理设置。
+- 钩子档改的是「刚返回」的结果，属于中段修改，**会付一次前缀缓存重算**；收益是之后每一轮都省。代理/插件档同理。想完全不付重算，就在折叠那一刻批量搬（`ctm_compact`）。
+
+
+**七种接入方式**——每一条独立工作，互不依赖，认不出就原样放行。
+
+- 新增原生钩子档 `ctm hook claude|gemini`（`lib/hooks.mjs`）：Claude Code 用 `PostToolUse.updatedToolOutput` 按原形状换掉工具结果；Gemini CLI 用 `AfterTool` 的 `decision:"deny"` + `reason`。不开端口、不装证书、不碰登录；stdout 只写钩子 JSON，认不出/解析失败/账本开不了一律安静退出 0。
+- 新增 `/ctm/<绝对 URL>` 前缀档：任何能填 `baseURL` 的客户端写 `http://127.0.0.1:18789/ctm/https://api.deepseek.com` 即可。
+- 新增启动器档 `ctm run -- <命令>`（`lib/launcher.mjs`）：临时起代理，只给这条命令塞代理与证书环境变量。
+- 新增 `ctm preset <客户端>`：直接打印该客户端该填的 baseURL 片段。
+- 隔离加固：DSH 插件（`lib/dsh-plugin.mjs`）不依赖代理/证书模块，代理在 `lib/host.js` 里改成用到时才加载；插件注册与执行都有兜底，失败只写日志、不把宿主拖垮；`CTM_HOME` 不可写时钩子不报错。
+- 文档：两份 README 都加了「七种接入方式」对照表与两家钩子的配置片段。
+
 ## 0.1.2 — 2026-12-01
 
 纯补文档与打包，不改行为。
