@@ -180,6 +180,11 @@ Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so
 - **Never phones home.** Ledger, certificates, fingerprints stay local.
 - **MITM is an explicit option.** Needed only to cover sign-in clients; allow-list only.
 
+## Troubleshooting
+
+- **`database disk image is malformed`** (possible before 0.2.1): the FTS5 index drifted from the main table; no original was lost. Since 0.2.1 the ledger self-checks with `quick_check` on open and rebuilds the index before writing. Manual repair: run `ctm list` once, or execute `INSERT INTO ledger_fts(ledger_fts) VALUES('rebuild')`.
+- **No `ctm` command after install**: releases before 0.2.0 shipped `bin` as `./bin/ctm.mjs`, which npm strips; upgrade fixes it.
+
 ## Known limits
 
 - Fragments under 512 B cannot be moved — the tombstone would be bigger; leave those to compaction.

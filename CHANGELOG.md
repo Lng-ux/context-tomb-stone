@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.1 — 2026-12-03
+
+账本坏了能自己爬回来，不用人手拆库。
+
+### 修复
+
+- **FTS5 索引错位导致写入报 `database disk image is malformed`**（0.2.0 实测踩到）：`lib/store.mjs` 新增 `repairStore()`，打开账本时先 `PRAGMA quick_check` 自检，不自愈不罢休；`lib/transform.mjs` 的 `writeLedger` 遇到索引损坏先重建索引再重写一次，正文一行不丢。
+- 重建只动 FTS 索引（`INSERT INTO ledger_fts(ledger_fts) VALUES('rebuild')`），`ledger`/`blobs` 里的原文与哈希不动。
+
+### 测试
+
+- 新增 `tools/ctm-repair-test.mjs`：往 FTS 里注入幽灵条目，真复现 `malformed`，验证重建成功、写入恢复、索引与主表同步。
+
+
 ## 0.2.0 — 2026-12-02
 
 把「只有一种接法」变成「七种接法」，并把并发、隔离、证书三块补硬。

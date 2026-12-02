@@ -183,6 +183,11 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 - **不联网**：账本、证书、指纹全在本机；代理只转发到你填的上游。
 - **MITM 是显式可选项**：要覆盖登录态才需要，且只解名单内域名。
 
+## 故障排查
+
+- **`database disk image is malformed`**（升级到 0.2.1 之前可能遇到）：FTS5 索引和主表错位，原文没丢。0.2.1 起打开账本会自动 `quick_check` 并重建索引，写入前也会先修再写；手动修可跑 `ctm list` 触发一次自检，或在 Node 里执行 `INSERT INTO ledger_fts(ledger_fts) VALUES('rebuild')`。
+- **装完没有 `ctm` 命令**：0.2.0 之前的包把 `bin` 写成了 `./bin/ctm.mjs`，npm 会剥掉；升级即可。
+
 ## 已知限制
 
 - 512 B 以下的小碎片搬不动——墓碑比它还大，交给折叠。
