@@ -9,8 +9,6 @@
 <a href="https://github.com/QwenLM/qwen-code" title="Qwen Code"><img src="https://cdn.simpleicons.org/qwen/6950EF" height="28" alt="Qwen Code"></a>&nbsp;
 <a href="https://opencode.ai" title="opencode"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/opencode/FFFFFF"><img src="https://cdn.simpleicons.org/opencode/000000" height="28" alt="opencode"></picture></a>&nbsp;
 <a href="https://www.deepseek.com" title="DeepSeek Harness"><img src="https://cdn.simpleicons.org/deepseek/5786FE" height="28" alt="DeepSeek Harness"></a>&nbsp;
-<a href="https://cursor.com" title="Cursor"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/cursor/FFFFFF"><img src="https://cdn.simpleicons.org/cursor/000000" height="28" alt="Cursor"></picture></a>&nbsp;
-<a href="https://aider.chat" title="aider"><img src="https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/assets/icons/favicon-32x32.png" height="28" alt="aider"></a>
 </p>
 
 **An artificial metamemory for coding agents.** Big tool results leave the context window; a one-line tombstone carrying their metadata stays where they were. The originals go to a local ledger and come back byte-for-byte.
