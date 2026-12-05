@@ -170,6 +170,47 @@ The ledger is pruned but you still want that text — look it up by content hash
 
 Cases it cannot cover are stated plainly: deleted logs, encrypted logs (e.g. Trae IDE's SQLCipher), or server-only storage (e.g. amp).
 
+### 8. Running alongside billion-context, how the proxy chains itself, and the DSH plugin layer
+
+**They operate on different objects, which is why they can run side by side:**
+
+- billion-context (folding) works on the **conversation**: user messages, model replies, whole stretches of history — lossy summaries;
+- context-tomb-stone works only on **tool results**: `ls`, `grep`, file reads, build logs — the original is moved out and an index line stays in place. **Nothing is summarised.**
+
+When both are on, the order is fixed: **tombstones first, folding second.** Tombstones are lossless, so moving tool output out first leaves folding less to chew on; do it the other way round and the tool results are already flattened into a summary, and a tombstone cannot get the original back.
+
+**How the proxy chains itself:**
+
+On start, `ctm proxy` probes `127.0.0.1:18787`:
+
+- if billion-context answers, the upstream becomes `http://127.0.0.1:18787/bili/https://api.deepseek.com`, so the path is
+  `client → ctm:18789 → bili:18787 → upstream API`;
+- if not, it forwards straight to the upstream and does tombstones only;
+- `--no-chain` disables auto-chaining, `--bili-port` changes the port, and `curl http://127.0.0.1:18789/` reports the current upstream.
+
+**When it scans:** only when a request arrives — no background thread, no timer. Each request logs one line (blocks moved, bytes saved, session).
+
+**Versus the DSH plugin layer:** same decision logic, different entry points; you need one of them:
+
+| Layer | Entry | When it moves | Network? |
+| :-- | :-- | :-- | :-- |
+| Plugin (preferred) | `ctm_compact` inside DSH | on invocation, by replacing the session surface (`surfaceOp: replace`) | none — never leaves the process |
+| Proxy (fallback) | `ctm proxy` | while the request is in flight | local loopback only |
+
+The plugin layer is cleaner (no network, no certificates, no address rewriting), so DSH uses it first; the proxy is for clients you cannot patch and that have no hooks.
+
+**Compared with billion-context:**
+
+| | billion-context (folding) | context-tomb-stone (tombstones) |
+| :-- | :-- | :-- |
+| Target | conversation: user messages, model replies, history | tool results only |
+| Operation | lossy summary, needs a model to write it | original moved out + tombstone, **no summary** |
+| Applied at | view rewritten at request assembly | session surface (plugin) / request body (proxy) |
+| Retrieval | irreversible | `ctm show <id>`, byte-exact |
+| Cache cost | mid-history edit, must recompute | hook layer edits the fresh block, ~free |
+| Extra cost | summary tokens | zero model calls, zero tokens |
+| Stacking | runs second | runs first; together: 43% more moved across 45 real sessions |
+
 ## Seven ways in
 
 One ledger, several doors; which one you get depends on whether the client leaves a seam.
