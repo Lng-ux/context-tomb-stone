@@ -82,6 +82,94 @@ Inside DeepSeek Harness there is an even cleaner layer: don't touch the request 
 
 ---
 
+## How it works, in detail: when to move, how much, what stays, how to get it back
+
+### 1. When it moves
+
+Three triggers, all **on demand — no background polling, no periodic scan**:
+
+| When | Who triggers | Cost |
+| :-- | :-- | :-- |
+| Right after a tool returns | native hooks / the DSH plugin (`ctm_compact`) | smallest — that turn is recomputed anyway |
+| Just before compaction | prefix proxy / launcher | shares the compaction request |
+| Manually | `ctm compact`, the request boundary in `ctm proxy` | whatever you asked for |
+
+Only **tool results** are ever moved. User messages and model replies are never touched.
+
+### 2. How much moves
+
+The budget is per session, not per block:
+
+```
+keep = clamp(window * 8%, 8 KB, 512 KB)      # fixed 256 KB when the window is unknown
+```
+
+- Oldest blocks go first, until the remaining tool-result volume fits the budget;
+- the **last 6 tool results never move** — they are what the model is using;
+- single blocks **under 512 bytes stay** (a tombstone would be bigger than the block);
+- obvious progress bars, empty results and one-off runs (`ok`, `done`, pure progress lines) count as garbage and never consume budget.
+
+### 3. What stays behind
+
+One tombstone line, in place:
+
+```
+[archived] #12  bash · 4.2 KB · sha256:3f9a2c1b
+key: listening on 127.0.0.1:18789 · node v24.22.1
+retrieve: ctm show 12
+```
+
+Tool name + ledger id, original size, content hash (first 12 chars), key lines **copied verbatim** from the original (errors, ports, paths, versions — never paraphrased), and the command that brings it back.
+These lines are the index the model reads; the valuable bits stay visible so the model rarely needs a round-trip.
+
+### 4. What the ledger actually stores
+
+SQLite in WAL mode, two tables:
+
+| Table | Holds |
+| :-- | :-- |
+| `ledger` | one row per moved block: time, session, tool, reason, tombstone text, snippet, `blob_hash`, `state` (`kept` / `pruned`) |
+| `blobs` | the original text, deduplicated by **content hash**: `bytes` (zstd-compressed), `raw_size`, `codec`, refcount |
+
+- originals are stored with **zstd** (`zlib.zstdCompressSync`), typically 3–5× smaller;
+- identical content is stored once (hash dedup), no matter how often it moves;
+- blocks **larger than 256 KB keep only head + tail (8 KB each)** with `codec = headtail` and an "omitted N bytes" marker, so one giant build log cannot bloat the ledger; retrieval says so explicitly.
+
+### 5. Getting it back, and finding it
+
+```
+ctm list                 recently moved blocks (id, tool, reason, snippet)
+ctm show 12              retrieve the original (zstd decompressed, verbatim)
+ctm search port          keyword search (FTS5 trigram, CJK-friendly)
+```
+
+- `ctm show` refreshes that row's `last_read`, which **feeds the retention policy** — read blocks live longer;
+- search uses SQLite FTS5 with **trigram** tokenizer over tombstone + snippet; on SQLite builds without FTS5 it falls back to `LIKE` instead of failing;
+- retrieval is read-only: no rewriting, only the "last read" timestamp changes.
+
+### 6. The 7-day / 30-day cleanup
+
+`ctm prune` applies two levels — age, and whether anyone ever read it:
+
+| Age | Original text | Tombstone / hash |
+| :-- | :-- | :-- |
+| ≤ 7 days | kept in full | kept |
+| 7–30 days | kept **only if it was read** | kept |
+| > 30 days | dropped by default; read ones extended by `--pin-factor` (default 3×) | kept |
+
+What gets deleted is the `blobs.bytes` payload. The `ledger` row, the tombstone text and the `sha256` **stay forever**, with `state = pruned`.
+So after cleanup you still know *what was here, how big it was, and its hash* — you just need the next section to get the bytes back. `--vacuum` compacts the sqlite file.
+
+### 7. After the bytes are gone: session-log fallback
+
+The ledger is pruned but you still want that text — look it up by content hash in the **client's own session logs**:
+
+1. take the row's `sha256`, scan the on-disk logs of the 26 supported harnesses (paths in `docs/harness-logs.md`);
+2. parse them line by line as JSON, extract every text field, hash and compare;
+3. on a hit, return it **read-only** and name the source file — the log is never written to, and the text is not pushed back into the ledger.
+
+Cases it cannot cover are stated plainly: deleted logs, encrypted logs (e.g. Trae IDE's SQLCipher), or server-only storage (e.g. amp).
+
 ## Seven ways in
 
 One ledger, several doors; which one you get depends on whether the client leaves a seam.
