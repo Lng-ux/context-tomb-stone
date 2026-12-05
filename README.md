@@ -135,6 +135,10 @@ SQLite in WAL mode, two tables:
 - identical content is stored once (hash dedup), no matter how often it moves;
 - blocks **larger than 256 KB keep only head + tail (8 KB each)** with `codec = headtail` and an "omitted N bytes" marker, so one giant build log cannot bloat the ledger; retrieval says so explicitly.
 
+**"The ledger" is that one sqlite file — not a second database.** Inside it, two tables: `ledger` holds the index and tombstones (one row per moved block), `blobs` holds the payloads (zstd, deduplicated by hash). So "the ledger" and "the sqlite database" are two names for the same thing; the `-wal` / `-shm` files beside it belong to the same database (WAL mode).
+
+Real numbers from one machine after 514 blocks: `ledger` 514 rows, `blobs` 512 payloads (two duplicates were merged), 1.9 MB of raw text compressed to 0.8 MB (**2.43×**), 2.0 MB for the whole file.
+
 ### 5. Getting it back, and finding it
 
 ```
@@ -159,6 +163,13 @@ ctm search port          keyword search (FTS5 trigram, CJK-friendly)
 
 What gets deleted is the `blobs.bytes` payload. The `ledger` row, the tombstone text and the `sha256` **stay forever**, with `state = pruned`.
 So after cleanup you still know *what was here, how big it was, and its hash* — you just need the next section to get the bytes back. `--vacuum` compacts the sqlite file.
+
+**What the cleanup touches: only the compressed bytes in `blobs`.** Not a single row of `ledger`, tombstone text or `sha256` is deleted.
+
+- **Age is measured from `blobs.first_seen`** — when that content first entered the ledger, not when a particular row was moved;
+- **"was it ever read" comes from `ledger.last_read`** — refreshed every successful `ctm show`;
+- **dedup is shared** — identical content is stored once and may be referenced by several ledger rows; pruning removes that payload and every referencing row becomes proof-only, but if any one of them was read it counts as read;
+- **after cleanup**: `ctm list` still shows "there was a 4.2 KB bash output here, hash …", `ctm search` still matches the tombstone, but `ctm show` falls back to session logs — and if that misses, only the tombstone remains.
 
 ### 7. After the bytes are gone: session-log fallback
 
