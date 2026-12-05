@@ -14,19 +14,6 @@
 
 上面那几个图标是「验证得最细的几家」，不是支持范围；任何能填 baseURL、能用 `ctm run -- <命令>` 套起来、或者有工具结果钩子的客户端，同样能接。
 
-### 实测（2026-12-05）
-
-把这六家分别塞进 Docker（`node:22-bookworm`），每家对着一个假上游跑一轮「工具输出 → 下一轮请求」，看墓碑有没有真的出现在上下文里：
-
-| 客户端 | 接入方式 | 结果 |
-| --- | --- | --- |
-| Claude Code | 钩子（`PostToolUse`） | 104.3 KB 工具结果 → 87.9 KB 请求体，`tool_result` 里是墓碑 |
-| Codex CLI 0.174 | baseURL（Responses） | `function_call_output` 12 KB → 157 字符墓碑 |
-| Gemini CLI | 钩子（`AfterTool`）/ baseURL | 63.8 KB → 47.5 KB，`functionResponse.response.output` 被换掉 |
-| Qwen Code | baseURL（chat completions） | 两轮各搬 1 条，墓碑在 `content: [{type:'text'}]` 里 |
-| opencode | baseURL（chat completions） | 30.5 KB 请求里带墓碑 |
-| DeepSeek Harness | 原生插件 | 桌面应用，容器里装不了；在本机真机验过（单会话 496 条、约 46.5 万 token） |
-
 **人造元记忆。** 把上下文窗口里那些大块的、已经用过的工具结果搬出窗口，在原地留一行带元信息的墓碑；原文进本地账本，随时原样取回。
 
 不压扁、不摘要、不丢信息——**逐字节无损**，只是不在每一轮里重复付钱。
@@ -354,6 +341,19 @@ ctm ca --uninstall        # 移除信任
 Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没有稳定的 baseURL 钩子。我们不假装支持：它们在 README 里就是「受限」。
 
 ---
+
+### 实测：这六家都真跑过（2026-12-05）
+
+把这六家分别塞进 Docker（`node:22-bookworm`），每家对着一个假上游跑一轮「工具输出 → 下一轮请求」，看墓碑有没有真的出现在上下文里：
+
+| 客户端 | 接入方式 | 结果 |
+| --- | --- | --- |
+| Claude Code | 钩子（`PostToolUse`） | 104.3 KB 工具结果 → 87.9 KB 请求体，`tool_result` 里是墓碑 |
+| Codex CLI 0.174 | baseURL（Responses） | `function_call_output` 12 KB → 157 字符墓碑 |
+| Gemini CLI | 钩子（`AfterTool`）/ baseURL | 63.8 KB → 47.5 KB，`functionResponse.response.output` 被换掉 |
+| Qwen Code | baseURL（chat completions） | 两轮各搬 1 条，墓碑在 `content: [{type:'text'}]` 里 |
+| opencode | baseURL（chat completions） | 30.5 KB 请求里带墓碑 |
+| DeepSeek Harness | 原生插件 | 桌面应用，容器里装不了；在本机真机验过（单会话 496 条、约 46.5 万 token） |
 
 ## 参数
 
