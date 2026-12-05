@@ -243,7 +243,38 @@ DSH 插件在 `agent/pre-step` 挂一个观察者，每步算两件事：这个�
 
 ## 七种接入方式
 
-三条依赖底层会改写的路（代理、原生钩子、插件）分工并不一样，先看这张表再挑：
+**先把三层分开看，不然一定会混**——它们改的不是同一个东西。
+
+#### A. 会话层（插件 / 钩子）：在客户端内部改「会话」
+
+```
+工具跑完 → 钩子 / 插件改写结果 → 写入会话历史 → 组装请求 → 发给模型
+              ↑ 一次改写              ↑ 原文进账本
+```
+
+DSH 插件改的是**会话表面**（`surfaceOp: replace`），Claude Code / Gemini CLI 改的是**工具回包**。这条路上**没有网络、没有端口、没有证书**，也不碰 `baseURL`；原文还在会话事件流里，可逆。
+
+#### B. 转发层（`baseURL`）：在门口改「发出去的请求体」
+
+```
+客户端 ──baseURL=http://127.0.0.1:18789──▶ ctm proxy ──▶ 真实上游（仍是 https）
+                                              ↑ 每轮重写 messages
+```
+
+客户端自己把地址交出来。**明文 http，不需要证书**。客户端历史里始终是原文，账本只是副本；同一段原文每轮复用同一个墓碑，字节逐轮不变。
+
+#### C. MITM 层（系统代理）：在门口解开 TLS 再改
+
+```
+登录态客户端 ──CONNECT──▶ ctm proxy（只解白名单域名）──▶ 真实上游
+                             ↑ 只改聊天路径的 body
+```
+
+客户端**写死端点、不给改配置**，所以只能从 TLS 层进来。证书只用来让客户端信任本地代理，**和「登录态」本身无关**。
+
+> 经常被混成一件事的三句话：换 `baseURL` 的是 B；装根证书的是 C；改会话表面的是 A。
+
+三条依赖底层会改写的路分工并不一样，先看这张表再挑：
 
 | 路子 | 改的是哪一层 | 改几次 | 原文留在哪 |
 | --- | --- | --- | --- |
@@ -331,16 +362,25 @@ ctm run -- claude
 ### 5. 客户端/系统代理（MITM）
 
 ```bash
-ctm proxy                 # 默认开 MITM，只解常用 API 域名
-ctm proxy --no-mitm       # 只跑 baseURL 转发，不解 TLS
-ctm ca                    # 看根证书路径与是否已信任
-ctm ca --uninstall        # 移除信任
+ctm proxy                      # 默认开 MITM，只解名单里的域名
+ctm proxy --no-mitm            # 只跑 baseURL 转发，不解 TLS
+ctm proxy --mitm-hosts api.my-relay.example   # 追加一个中转站（内置的还在）
+ctm proxy --mitm-hosts x.example --mitm-hosts-only  # 只用这一个，不要内置名单
+ctm ca                         # 根证书路径、指纹、是否已信任
+ctm ca --install               # 装进「当前用户」信任库（会顺手清空黑名单）
+ctm mitm                       # 看黑名单（握手失败过、正在走隧道的域名）
+ctm mitm --forget api.x.example# 立刻再试这个域名
+ctm env --combined             # 合并根＝本机根 + 系统根，给替换型变量用
+ctm env                        # Node 的 NODE_EXTRA_CA_CERTS 写法（追加型，安全）
 ```
 
-- 只解名单内域名（DeepSeek/OpenAI/Anthropic/Google/OpenRouter/百炼/智谱/Moonshot），名单外一律原样隧道。
-- 根证书只存本机状态目录，不联网、不上传；`--ca-install` 才装进「当前用户」信任库。
-- 客户端不信任根证书时：**每个域名只失败一次**，之后该域名自动走隧道（`mitm-fallthrough.json` 记住，跨重启有效）。
-- `curl` 报 `CRYPT_E_NO_REVOCATION_CHECK` 加 `--ssl-no-revoke`；Node 客户端用 `ctm env` 拿 `NODE_EXTRA_CA_CERTS` 的写法。
+**名单**：内置 8 个（DeepSeek / OpenAI / Anthropic / Google / OpenRouter / 百炼 / 智谱 / Moonshot）。`--mitm-hosts` 是**追加**不是替换，要替换才加 `--mitm-hosts-only`。用 `/ctm/` 前缀时，URL 里写过的真实域名会被自动记住（`mitm-hosts.json`），下次不用再写。
+
+**信任**：根证书只存本机状态目录，不联网、不上传。两条路——装进用户库（影响所有程序，`ctm ca --uninstall` 可撤），或 `ctm run` 只给子进程设变量。注意 `SSL_CERT_FILE` / `CURL_CA_BUNDLE` 是**替换型**，要指向合并包（`ctm env --combined`）；`NODE_EXTRA_CA_CERTS` 是追加型，给单个根就行。
+
+**失败**：客户端不信任证书时，这个域名先进黑名单走隧道，**15 / 30 / 60 分钟**逐次退避后重试（装好证书、或 `ctm ca --install` 成功时会立刻清空）。每次失败日志都会把「装证书 / `ctm mitm --forget`」这两条命令打出来，不用翻文档。
+
+**只改聊天**：即使域名解开了，也只有 `chat/completions`、`v1/messages`、`v1/responses`、`generateContent` 这些路径会被改写；命中白名单但路径不认识时，日志会记一行 `已解开但不在改写范围`，不会静默。
 
 ### 6. 日志兜底
 
@@ -372,6 +412,9 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 | `--keep-bytes` | 262144（256 KB） | 整个会话里工具结果保留多少字节 |
 | `--min-block` | 512 | 单条至少多大才值得搬 |
 | `--preserve-recent` | 6 | 最近 6 条工具结果不动（多数时候还要用） |
+| `--mitm-hosts a,b` | 空 | **追加**要解 TLS 的域名（内置 8 个仍在） |
+| `--mitm-hosts-only` | 关 | 只用 `--mitm-hosts` 给的，不要内置名单 |
+| `--mitm-all` | 关 | 解所有域名（调试用，别常开） |
 
 预算规则：`keep = clamp(8 KB, 8% × 窗口, 512 KB)`。1 KB ≈ 335 token，所以 256 KB ≈ 8.6 万 token ≈ 百万窗口的 8.6%。
 
@@ -409,7 +452,7 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 
 ## 工具一览
 
-`ctm` 命令一共 12 个；DSH 里另有 4 个插件工具，不用开终端。
+`ctm` 命令一共 13 个；DSH 里另有 4 个插件工具，不用开终端。
 
 ### CLI
 
@@ -419,8 +462,9 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 | `ctm run -- <命令>` | 启动器：临时起一个随机端口代理，把代理和证书变量只塞给这一条命令，退出即清理；登录态客户端用它，不碰系统环境 | `--` 之后原样传给子进程 |
 | `ctm preset <name>` | 打印各客户端 baseURL 该怎么填 | claude / codex / gemini / qwen / opencode / aider / cursor |
 | `ctm hook <claude\|gemini>` | 原生钩子模式：从 stdin 读钩子 JSON，只把改写后的结果写回 stdout；解析失败或账本打不开就安静放行，绝不弄丢客户端的工具结果 | `claude` / `gemini` |
-| `ctm ca [--install\|--uninstall]` | 根证书：不带参数看路径、指纹、是否已信任；带参数装进或撤出「当前用户」信任库 | `--install` `--uninstall` |
-| `ctm env` | 打印这台机器上给客户端塞证书变量的写法（bash / PowerShell / curl） | — |
+| `ctm ca [--install\|--uninstall]` | 根证书：不带参数看路径、指纹、是否已信任；装/撤「当前用户」信任库（装成功会顺手清空 MITM 黑名单） | `--install` `--uninstall` |
+| `ctm mitm [--forget <host>\|--clear]` | 看/改 MITM 黑名单：哪些域名握手失败过、还有几分钟重试；`--forget` 立刻再试，`--clear` 全清 | `--forget` `--clear` |
+| `ctm env [--combined]` | 打印给客户端塞证书变量的写法；`--combined` 生成本机根 + 系统根的合并包（给 `SSL_CERT_FILE` 这类替换型变量用），`--refresh` 重新导出 | `--combined` `--refresh` |
 | `ctm list` | 最近搬走了哪些块：编号、时间、工具名、搬走原因、片段前 70 字 | `--session` `--limit 20` |
 | `ctm show <id>` | 按编号取回原文，解压后整段打印 | `--head 4000` |
 | `ctm search <词>` | 在原文里找：先走 FTS5 trigram 索引，没有索引退到 LIKE | `--limit 10` |

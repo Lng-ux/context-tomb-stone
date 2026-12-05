@@ -242,6 +242,37 @@ This observer exists only in the DSH plugin; the proxy, hooks and log recovery d
 
 ## Seven ways in
 
+**Separate the three layers first — mixing them up is the usual confusion.**
+
+#### A. Session layer (plugin / hooks): rewrite the conversation inside the client
+
+```
+tool finishes → hook / plugin rewrites the result → it is persisted → request is assembled → model
+                   ↑ once                                        ↑ original goes to the ledger
+```
+
+The DSH plugin rewrites the **session surface** (`surfaceOp: replace`); Claude Code / Gemini CLI rewrite the **tool payload**. No ports, no certificates, no `baseURL` on this path, and the original events stay in the stream — reversible.
+
+#### B. Forwarding layer (`baseURL`): rewrite the outgoing request body at the door
+
+```
+client ──baseURL=http://127.0.0.1:18789──▶ ctm proxy ──▶ real upstream (still https)
+                                              ↑ messages rewritten every turn
+```
+
+The client hands you its address. **Plain http, no certificate.** The client's history keeps the originals; the ledger is a copy; the same bytes reuse the same tombstone every turn.
+
+#### C. MITM layer (system proxy): decrypt at the door, then rewrite
+
+```
+sign-in client ──CONNECT──▶ ctm proxy (allow-listed hosts only) ──▶ real upstream
+                                ↑ only chat-path bodies touched
+```
+
+The client **hardcodes its endpoint and cannot be reconfigured**, so TLS is the only seam. The certificate only makes the client trust the local proxy — it has nothing to do with the sign-in state itself.
+
+> Three things people mix up: swapping `baseURL` is B; installing a root CA is C; rewriting the session surface is A.
+
 The three rewrite layers do different jobs. Pick with this in mind:
 
 | Path | What gets rewritten | How often | Where the original lives |
@@ -327,16 +358,25 @@ Spins an ephemeral port, hands `HTTP(S)_PROXY` and the CA env vars to that comma
 ### 5. Client / system proxy (MITM)
 
 ```bash
-ctm proxy                 # MITM on by default, API hosts only
-ctm proxy --no-mitm       # baseURL-only mode, no TLS interception
-ctm ca                    # show CA path / trust state
-ctm ca --uninstall        # remove the trust entry
+ctm proxy                      # MITM on by default, allow-listed hosts only
+ctm proxy --no-mitm            # baseURL-only mode, no TLS interception
+ctm proxy --mitm-hosts api.my-relay.example      # add a relay (defaults stay)
+ctm proxy --mitm-hosts x.example --mitm-hosts-only   # only this one
+ctm ca                         # CA path, fingerprint, trust state
+ctm ca --install               # trust for this user (also clears the blocklist)
+ctm mitm                       # show the blocklist (handshake failures, in tunnel)
+ctm mitm --forget api.x.example  # retry this host right now
+ctm env --combined             # own root + system roots, for replace-style variables
+ctm env                        # NODE_EXTRA_CA_CERTS (append-style, safe)
 ```
 
-- Only allow-listed hosts are decrypted (DeepSeek / OpenAI / Anthropic / Google / OpenRouter / DashScope / Zhipu / Moonshot); everything else is tunnelled byte-for-byte.
-- The root CA lives in the local state dir, never uploaded; `--ca-install` puts it in the *current user* trust store.
-- If a client does not trust it, **each host fails once**, then that host is tunnelled automatically — remembered across restarts in `mitm-fallthrough.json`.
-- `curl` needs `--ssl-no-revoke` on Windows (schannel checks revocation); Node clients take `NODE_EXTRA_CA_CERTS` from `ctm env`.
+**Hosts**: eight built in (DeepSeek / OpenAI / Anthropic / Google / OpenRouter / DashScope / Zhipu / Moonshot). `--mitm-hosts` **adds**, it does not replace; use `--mitm-hosts-only` to replace. When you use the `/ctm/` prefix, the real host you typed is remembered in `mitm-hosts.json`.
+
+**Trust**: the root CA stays in the local state dir, never uploaded. Two ways in: the user trust store (affects every program, `ctm ca --uninstall` to revert), or `ctm run` scoped to one child process. `SSL_CERT_FILE` / `CURL_CA_BUNDLE` are **replace-style** — point them at the combined bundle (`ctm env --combined`); `NODE_EXTRA_CA_CERTS` is append-style, a single root is fine.
+
+**Failure**: if the client does not trust the CA, the host is tunnelled and retried after **15 / 30 / 60 minutes**, backing off (cleared immediately once the CA is trusted or `ctm ca --install` succeeds). Every failure logs the two commands you need — no doc hunt.
+
+**Only chat is touched**: even for an allowed host, only `chat/completions`, `v1/messages`, `v1/responses`, `generateContent` bodies are rewritten; an allowed host on an unknown path logs `decrypted but outside the rewrite range` instead of failing silently.
 
 ### 6. Log recovery
 
@@ -368,6 +408,9 @@ Each of the six was run in its own Docker container (`node:22-bookworm`) against
 | `--keep-bytes` | 262144 (256 KB) | how many bytes of tool output to keep per session |
 | `--min-block` | 512 | smallest single block worth moving |
 | `--preserve-recent` | 6 | keep the newest 6 results untouched |
+| `--mitm-hosts a,b` | empty | **add** hosts to decrypt (the 8 defaults stay) |
+| `--mitm-hosts-only` | off | only host list from `--mitm-hosts` |
+| `--mitm-all` | off | decrypt every host (debugging only) |
 
 Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so 256 KB ≈ 86K tokens ≈ 8.6% of a 1M window.
 
@@ -405,7 +448,7 @@ Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so
 
 ## Tools
 
-Twelve `ctm` commands, plus four plugin tools that live inside a DSH session — no terminal needed.
+Thirteen `ctm` commands, plus four plugin tools that live inside a DSH session — no terminal needed.
 
 ### CLI
 
@@ -415,8 +458,9 @@ Twelve `ctm` commands, plus four plugin tools that live inside a DSH session —
 | `ctm run -- <cmd>` | Launcher: starts a temporary proxy on a random port and injects the proxy and certificate variables into that one command only; cleaned up on exit — use it for sign-in clients without touching system env | everything after `--` |
 | `ctm preset <name>` | Prints the baseURL snippet for each client | claude / codex / gemini / qwen / opencode / aider / cursor |
 | `ctm hook <claude\|gemini>` | Native-hook mode: reads the hook JSON on stdin and writes only the rewritten result to stdout; on a bad payload or unreadable ledger it stays silent and lets the result through | `claude` / `gemini` |
-| `ctm ca [--install\|--uninstall]` | Root certificate: with no flag, prints path, fingerprint and trust state; with a flag, installs into or removes it from the current user's trust store | `--install` `--uninstall` |
-| `ctm env` | Prints how to give a client the certificate variables (bash / PowerShell / curl) | — |
+| `ctm ca [--install\|--uninstall]` | Root certificate: with no flag, prints path, fingerprint and trust state; installs into / removes from the current user's trust store (a successful install clears the MITM blocklist) | `--install` `--uninstall` |
+| `ctm mitm [--forget <host>\|--clear]` | Shows and edits the MITM blocklist: which hosts failed the handshake, minutes until retry; `--forget` retries now, `--clear` empties it | `--forget` `--clear` |
+| `ctm env [--combined]` | Prints the certificate variables for a client; `--combined` builds own root + system roots for replace-style variables, `--refresh` re-exports | `--combined` `--refresh` |
 | `ctm list` | What was moved recently: id, time, tool, why it moved, first 70 chars of the snippet | `--session` `--limit 20` |
 | `ctm show <id>` | Prints the original back, decompressed | `--head 4000` |
 | `ctm search <term>` | Finds text inside originals: FTS5 trigram first, LIKE when no index exists | `--limit 10` |

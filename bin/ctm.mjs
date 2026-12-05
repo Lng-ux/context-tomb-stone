@@ -5,15 +5,15 @@ import path from 'node:path'
 import { openStore, decompress } from '../lib/store.mjs'
 import { defaultDb, stateHome } from '../lib/paths.mjs'
 import { startProxy } from '../lib/proxy.mjs'
-import { loadOrCreateCA, caPaths, isTrusted, installTrust, uninstallTrust } from '../lib/ca.mjs'
-import { DEFAULT_MITM_HOSTS } from '../lib/mitm.mjs'
+import { loadOrCreateCA, caPaths, isTrusted, installTrust, uninstallTrust, buildCombinedBundle } from '../lib/ca.mjs'
+import { DEFAULT_MITM_HOSTS, resolveMitmHosts, readLearnedHosts, learnHost, clearFallthrough, readFallthrough, forgetFallthrough } from '../lib/mitm.mjs'
 import net from 'node:net'
 
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const USAGE = `context-tomb-stone ${pkg.version}（请求侧代理 + 账本查询）
 
   ctm proxy --upstream <地址> [--port 18789] [--keep-bytes N] [--min-block N] [--preserve-recent N] [--log <文件>]
-             [--no-mitm] [--mitm-hosts a,b | --mitm-all] [--mitm-insecure] [--no-ca-install]
+             [--no-mitm] [--mitm-hosts a,b [--mitm-hosts-only] | --mitm-all] [--mitm-insecure] [--no-ca-install]
              [--upstream 省略时自动检测 127.0.0.1:18787 上的 billion-context 并串联] [--no-chain]
   ctm ca [--install | --uninstall]
   ctm env
@@ -194,15 +194,22 @@ async function main(argv) {
     let mitm = null
     const mitmOn = !flags.includes('--no-mitm')
     if (mitmOn) {
+      const learnedFile = path.join(stateHome(), 'mitm-hosts.json')
+      const fallthroughFile = path.join(stateHome(), 'mitm-fallthrough.json')
+      // 名单 = 内置 + 用户给的 + 以前从前缀里学到过的（学到的不受 --mitm-hosts-only 影响）
       const hosts = flags.includes('--mitm-all')
         ? new Set()
-        : new Set(String(arg(flags, '--mitm-hosts', DEFAULT_MITM_HOSTS.join(','))).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))
+        : new Set([
+            ...resolveMitmHosts(arg(flags, '--mitm-hosts', ''), { only: flags.includes('--mitm-hosts-only') }),
+            ...readLearnedHosts(learnedFile),
+          ])
       const ca = loadOrCreateCA(caDir)
       mitm = {
         ca, hosts, chain,
         allowAll: flags.includes('--mitm-all'),
         insecure: flags.includes('--mitm-insecure'),
-        fallthroughFile: path.join(stateHome(), 'mitm-fallthrough.json'),
+        fallthroughFile,
+        learnHost: (h) => learnHost(learnedFile, h),
       }
       if (!isTrusted(ca)) {
         if (flags.includes('--no-ca-install')) {
@@ -210,6 +217,7 @@ async function main(argv) {
           console.log(`   手动装：certutil -user -addstore Root "${path.join(caDir, 'root-ca.pem')}"`)
         } else {
           const r = installTrust(ca)
+          if (r.ok) clearFallthrough(fallthroughFile) // 装了证书，黑名单就该作废
           console.log(r.ok
             ? '已把根证书装进「当前用户」信任库（免管理员；ctm ca --uninstall 可移除）'
             : `⚠ 根证书自动安装失败：${r.reason}。HTTPS 经代理会报证书错误，手动装：certutil -user -addstore Root "${path.join(caDir, 'root-ca.pem')}"`)
@@ -245,7 +253,21 @@ async function main(argv) {
   if (cmd === 'env') {
     const ca = loadOrCreateCA(path.join(stateHome(), 'ca'))
     const cert = path.join(ca.dir, 'root-ca.pem')
-    console.log('# Node 客户端不读 Windows 证书库；想让它们也信任本机 CA，加这个环境变量：')
+    if (flags.includes('--combined')) {
+      const bundle = buildCombinedBundle(ca, path.join(ca.dir, 'combined-ca.pem'), { refresh: flags.includes('--refresh') })
+      if (!bundle.ok) {
+        console.error(`合并根不可用：${bundle.reason}`)
+        console.error('退回只给本机根时，SSL_CERT_FILE 这类替换型变量会让别的 https 验不过——别全局设。')
+      } else {
+        console.log('# 合并根＝本机根 + Windows 系统根。下面这些是「替换型」变量，必须用合并包：')
+        console.log(`export SSL_CERT_FILE="${bundle.path}" CURL_CA_BUNDLE="${bundle.path}" REQUESTS_CA_BUNDLE="${bundle.path}"`)
+        console.log(`$env:SSL_CERT_FILE="${bundle.path}"; $env:CURL_CA_BUNDLE="${bundle.path}"`)
+        const total = (fs.readFileSync(bundle.path, 'utf8').match(/BEGIN CERTIFICATE/g) || []).length
+        console.log(`# 含 ${total - 1} 张系统根 + 1 张本机根；重新导出加 --refresh`)
+        console.log('')
+      }
+    }
+    console.log('# Node 客户端不读 Windows 证书库；想让它们也信任本机 CA，加这个环境变量（追加型，安全）：')
     console.log(`export NODE_EXTRA_CA_CERTS="${cert}"      # bash / zsh`)
     console.log(`$env:NODE_EXTRA_CA_CERTS="${cert}"       # PowerShell（只对当前窗口生效）`)
     console.log('# curl 走 schannel 时会查吊销，遇到证书错误可以加 --ssl-no-revoke')
@@ -258,7 +280,8 @@ async function main(argv) {
     const p = caPaths(caDir)
     if (flags.includes('--install')) {
       const r = installTrust(ca)
-      console.log(r.ok ? '已装进「当前用户」信任库' : `安装失败：${r.reason}`)
+      if (r.ok) clearFallthrough(path.join(stateHome(), 'mitm-fallthrough.json')) // 装了证书，黑名单作废
+      console.log(r.ok ? '已装进「当前用户」信任库（顺手清空了 MITM 黑名单）' : `安装失败：${r.reason}`)
       return
     }
     if (flags.includes('--uninstall')) {
@@ -274,6 +297,37 @@ async function main(argv) {
     console.log('')
     console.log('装：  certutil -user -addstore Root "' + p.cert + '"   （或 ctm ca --install）')
     console.log('移除：ctm ca --uninstall')
+    return
+  }
+
+  if (cmd === 'mitm') {
+    const stateDir = stateHome()
+    const ftFile = path.join(stateDir, 'mitm-fallthrough.json')
+    const learnedFile = path.join(stateDir, 'mitm-hosts.json')
+    const forget = arg(flags, '--forget', null)
+    if (forget) {
+      forgetFallthrough(ftFile, String(forget).toLowerCase())
+      console.log(`已放行 ${forget}（下次握手会重新试解密）`)
+      return
+    }
+    if (flags.includes('--clear')) {
+      forgetFallthrough(ftFile, null)
+      console.log('已清空 MITM 黑名单')
+      return
+    }
+    const map = readFallthrough(ftFile)
+    const now = Date.now()
+    if (map.size === 0) console.log('黑名单：空（所有白名单域名都会尝试解密）')
+    else {
+      console.log('黑名单（握手失败过、正在走隧道的域名）：')
+      for (const [host, v] of [...map.entries()].sort()) {
+        const left = Math.max(0, Math.ceil((Number(v.until) - now) / 60000))
+        console.log(`  ${host}  第 ${v.tries} 次失败  ${left > 0 ? left + ' 分钟后重试' : '已过期，下次连接重试'}`)
+      }
+      console.log('放行一个：ctm mitm --forget <host>    全清：ctm mitm --clear')
+    }
+    const learned = readLearnedHosts(learnedFile)
+    if (learned.length) console.log(`从前缀学到、已加进名单：${learned.join(', ')}`)
     return
   }
 

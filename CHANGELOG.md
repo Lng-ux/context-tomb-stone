@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0 — 2026-12-05
+
+MITM 这一层从「能用」改到「不会坑人」，同时把它和「baseURL 转发」「会话层」的边界写进文档。
+
+- **`--mitm-hosts` 改成累加**：以前是替换，加一个中转站就把内置的 8 个域名全顶掉。要替换用新参数 `--mitm-hosts-only`。
+- **前缀模式自动学域名**：`/ctm/https://某站/...` 里写过的真实域名会记进 `mitm-hosts.json`，不必再手写 `--mitm-hosts`。
+- **黑名单会过期**：握手失败不再永久拉黑，按 15 / 30 / 60 分钟退避重试；`ctm ca --install` 成功时立刻清空。新增 `ctm mitm`（查看 / `--forget <host>` / `--clear`）。
+- **失败日志给命令**：直接打印「装证书」和「`ctm mitm --forget`」两条可复制的命令。
+- **路径没匹配不再静默**：白名单域名解开了、但路径不在改写范围时，记一行日志。
+- **`ctm env --combined`**：生成「本机根 + Windows 系统根」合并包，`ctm run` 对 `SSL_CERT_FILE` / `CURL_CA_BUNDLE` 这类替换型变量改用合并包，不再误伤别的 https；`NODE_EXTRA_CA_CERTS` 仍给单个根（追加型，安全）。
+- 新增 `test/mitm-hosts.mjs`、`test/fallthrough.mjs`、`test/combined.mjs`，都已进 `npm test`。
+- 两份 README 的「七种接入方式」开头新增 A/B/C 三层架构图解：会话层（插件/钩子）、转发层（baseURL）、MITM 层（系统代理），并写明「换 baseURL 的是 B，装根证书的是 C，改会话表面的是 A」。
+
+### 其他
+
+- 修复：代理每轮重发历史时，同一段原文复用同一个墓碑编号（发出的字节逐轮不变，不会自己打断前缀缓存；账本也不再按轮膨胀）。新增 `test/idempotent.mjs`。
+- **Node 版本先拦一下**：`lib/preflight.mjs` 在任何重模块加载前检查 Node 主版本，低于 22 直接打印一句人话并退出（原来是 `node:sqlite` 找不到，报错莫名其妙）。`engines.node >= 22.16` 原本就在 `package.json` 里，这次只是让运行时也友好。
+- 两份 README 在「一分钟上手」后补了一行 Node 22 的要求。
+
 ## 0.2.3 — 2026-12-05
 
 容器里把五家 harness 真跑了一遍，顺手修掉两个只有真客户端才会踩到的兼容问题。
@@ -13,12 +32,6 @@
 
 - Docker（`node:22-bookworm`）里逐个跑过 Claude Code、Codex CLI 0.174、Gemini CLI、Qwen Code、opencode：假上游 + `ctm proxy` 前缀路由，确认墓碑出现在下一轮请求里；DeepSeek Harness 是桌面应用，留在本机真机验。两份 README 顶部都加了这张实测表。
 
-## 未发布
-
-- 修复：代理每轮重发历史时，同一段原文复用同一个墓碑编号（发出的字节逐轮不变，不会自己打断前缀缓存；账本也不再按轮膨胀）。新增 `test/idempotent.mjs`。
-
-- **Node 版本先拦一下**：`lib/preflight.mjs` 在任何重模块加载前检查 Node 主版本，低于 22 直接打印一句人话并退出（原来是 `node:sqlite` 找不到，报错莫名其妙）。`engines.node >= 22.16` 原本就在 `package.json` 里，这次只是让运行时也友好。
-- 两份 README 在「一分钟上手」后补了一行 Node 22 的要求。
 
 ## 0.2.2 — 2026-12-05
 
