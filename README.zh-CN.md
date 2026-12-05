@@ -223,6 +223,22 @@ ctm search 端口          按关键词找（FTS5 trigram 索引，中英文都�
 | 额外开销 | 摘要调用要花 token | 零模型调用、零 token |
 | 叠加 | 后压 | 先搬；两者同用，45 个会话实测多省 43% |
 
+### 9. 提醒：它不替你搬，只提醒你该搬了
+
+DSH 插件在 `agent/pre-step` 挂一个观察者，每步算两件事：这个会话里工具结果的**总量**，和**预算**（窗口 × 8%，夹在 8 KB–512 KB 之间；拿不到窗口时 256 KB）。两个条件都满足才开口：
+
+1. 上次提醒之后**新攒下**的工具原文 ≥ 一个预算；
+2. 距上次提醒 ≥ 4 步（按会话分别计数）。
+
+开口时它只在**这一轮消息的尾巴**加一行 `<system-reminder>`；同一会话里的旧提醒会在下一步先被剔掉，所以历史里最多留一份，不累积。**搬不搬、搬多少，仍然由模型按 `ctm_compact` 决定**——提醒本身不动任何工具结果。
+
+- 关掉：`CTM_REMIND=0`
+- 临时改门槛：`CTM_REMIND_MIN_BYTES`（字节）
+- 改冷却步数：`CTM_REMIND_COOLDOWN`
+- 日志：`%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log` 里的 `reminder · step=… · grown=…B · movable=…B · total=…B`
+
+这个观察者只在 DSH 插件里；代理、钩子、日志兜底都不需要它。
+
 ## 七种接入方式
 
 同一个账本，七条路；能走哪条取决于客户端有没有留下一个可改写的缝。
@@ -394,7 +410,7 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 | `ctm_status` | 看代理在不在跑、端口和上游是什么、账本里搬了多少块 |
 | `ctm_start` | 在 DSH 里起代理：上游填真实 API 地址（如 `https://api.deepseek.com`），端口默认 18789；只影响把 baseURL 指过来的客户端 |
 | `ctm_stop` | 停掉代理；账本和墓碑都不动，只是不再接新请求 |
-| `ctm_compact` | 会话层搬家：把这个会话里最老最大的工具结果换成墓碑，原文进账本；`keepBytes` / `minChars` / `preserveRecent` 可调 |
+| `ctm_compact` | 会话层搬家：把这个会话里最老最大的工具结果换成墓碑，原文进账本；`minChars` / `preserveRecent` 可调，`keepBytes` 不给就按窗口算（窗口 × 8%，夹 8 KB–512 KB） |
 
 ## 许可
 

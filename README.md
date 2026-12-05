@@ -222,6 +222,22 @@ The plugin layer is cleaner (no network, no certificates, no address rewriting),
 | Extra cost | summary tokens | zero model calls, zero tokens |
 | Stacking | runs second | runs first; together: 43% more moved across 45 real sessions |
 
+### 9. The nudge: it never moves anything for you
+
+The DSH plugin adds one `agent/pre-step` observer. Each step it measures two numbers for the session: how many bytes of tool results are in the window, and the budget (`window * 8%`, clamped to 8 KB-512 KB; 256 KB when the window is unknown). It speaks only when both hold:
+
+1. tool output accumulated since the previous nudge is at least one full budget;
+2. at least 4 steps have passed since the previous nudge (counted per session).
+
+When it does speak, it appends a single `<system-reminder>` line to the tail of that step's messages; older copies are stripped on the next step, so at most one stays in history. Whether anything actually moves is still the model's call via `ctm_compact` - the nudge never touches a tool result itself.
+
+- Turn it off: `CTM_REMIND=0`
+- Override the threshold: `CTM_REMIND_MIN_BYTES` (bytes)
+- Change the cooldown: `CTM_REMIND_COOLDOWN`
+- Log: `reminder · step=... · grown=...B · movable=...B · total=...B` in `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log`
+
+This observer exists only in the DSH plugin; the proxy, hooks and log recovery do not need it.
+
 ## Seven ways in
 
 One ledger, several doors; which one you get depends on whether the client leaves a seam.
@@ -390,7 +406,7 @@ Twelve `ctm` commands, plus four plugin tools that live inside a DSH session —
 | `ctm_status` | Whether the proxy is running, its port and upstream, and how much the ledger has moved |
 | `ctm_start` | Starts the proxy from inside DSH: pass the real upstream (e.g. `https://api.deepseek.com`), port defaults to 18789; only clients pointed at it are affected |
 | `ctm_stop` | Stops the proxy; ledger and tombstones stay put, it just takes no new requests |
-| `ctm_compact` | Session-level move: the oldest and largest tool results in this session become tombstones, originals go to the ledger; `keepBytes` / `minChars` / `preserveRecent` are tunable |
+| `ctm_compact` | Session-level move: the oldest and largest tool results in this session become tombstones, originals go to the ledger; `minChars` / `preserveRecent` are tunable, and omitting `keepBytes` derives it from the window (8%, clamped to 8 KB-512 KB) |
 
 ## License
 

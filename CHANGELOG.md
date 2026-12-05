@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.2 — 2026-12-05
+
+提醒只提醒、预算按窗口——把 0.2.1 之后攒下的两件事落地。
+
+### 新增
+
+- **DSH 插件的提醒**（`agent/pre-step`）：每步算会话里工具结果的总量和预算，只有「上次提醒后新攒下 ≥ 一个预算」且「距上次提醒 ≥ 4 步」时才在这一轮消息尾巴追加一行 `<system-reminder>`；旧提醒会在下一步先被剔掉，历史里最多一份。**只提醒，不搬**，搬不搬仍由模型调 `ctm_compact` 决定。开关 `CTM_REMIND=0`，门槛 `CTM_REMIND_MIN_BYTES`，冷却 `CTM_REMIND_COOLDOWN`；日志写 `reminder · step=… · grown=…B · movable=…B · total=…B` 到 `ctm-inprocess.log`。
+- `test/budget.mjs`：窗口到预算的换算、8 KB–512 KB 夹逼、无窗口兜底 256 KB、显式 `keepBytes` 覆盖、`pendingChars` 的 recent/minChars 口径。
+
+### 修复
+
+- **会话层预算与文档不一致**：`ctm_compact` 原来不给 `keepBytes` 就写死 262144 B，文档与视频都说「窗口 × 8%」。现在 `lib/session-tomb.mjs` 新增 `contextWindowTokens()` / `budgetFor()`，从最近一条 `request/context` 事件取窗口并换算（1M 窗口 → 282,696 B；拿不到窗口才退回 256 KB），`pendingChars` 同时返回 `keepBytes` 与 `windowTokens`。
+- 提醒的计数口径：首次按总量、之后只数新增，并在文案里区分「又攒下 X」与「现有 Y 可搬」，避免在总量大半已被折叠时误报。
+
+
 ## 0.2.1 — 2026-12-03
 
 账本坏了能自己爬回来，不用人手拆库。
