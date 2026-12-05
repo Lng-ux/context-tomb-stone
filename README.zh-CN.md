@@ -409,9 +409,9 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 
 | 参数 | 默认 | 含义 |
 | --- | --- | --- |
-| `--keep-bytes` | 262144（256 KB） | 整个会话里工具结果保留多少字节 |
-| `--min-block` | 512 | 单条至少多大才值得搬 |
-| `--preserve-recent` | 6 | 最近 6 条工具结果不动（多数时候还要用） |
+| `--keep-bytes` | 256 KB（262,144 字节） | 整个会话里工具结果保留多少字节 |
+| `--min-block` | 512 B | 单条至少多大才值得搬 |
+| `--preserve-recent` | 6 条 | 最近 6 条工具结果不动（多数时候还要用） |
 | `--mitm-hosts a,b` | 空 | **追加**要解 TLS 的域名（内置 8 个仍在） |
 | `--mitm-hosts-only` | 关 | 只用 `--mitm-hosts` 给的，不要内置名单 |
 | `--mitm-all` | 关 | 解所有域名（调试用，别常开） |
@@ -465,8 +465,8 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 | `ctm ca [--install\|--uninstall]` | 根证书：不带参数看路径、指纹、是否已信任；装/撤「当前用户」信任库（装成功会顺手清空 MITM 黑名单） | `--install` `--uninstall` |
 | `ctm mitm [--forget <host>\|--clear]` | 看/改 MITM 黑名单：哪些域名握手失败过、还有几分钟重试；`--forget` 立刻再试，`--clear` 全清 | `--forget` `--clear` |
 | `ctm env [--combined]` | 打印给客户端塞证书变量的写法；`--combined` 生成本机根 + 系统根的合并包（给 `SSL_CERT_FILE` 这类替换型变量用），`--refresh` 重新导出 | `--combined` `--refresh` |
-| `ctm list` | 最近搬走了哪些块：编号、时间、工具名、搬走原因、片段前 70 字 | `--session` `--limit 20` |
-| `ctm show <id>` | 按编号取回原文，解压后整段打印 | `--head 4000` |
+| `ctm list` | 最近搬走了哪些块：编号、时间、工具名、搬走原因、片段前 70 字 | `--session` `--limit 20`（条） |
+| `ctm show <id>` | 按编号取回原文，解压后整段打印 | `--head 4000`（字符） |
 | `ctm search <词>` | 在原文里找：先走 FTS5 trigram 索引，没有索引退到 LIKE | `--limit 10` |
 | `ctm prune` | 按保留期清理：只删 blobs 里那串压缩字节，墓碑和索引永久保留 | `--full-days 7` `--keep-days 30` `--pin-factor 3` `--vacuum` |
 | `ctm stats` | 账本总体：块数、原文总字节、已清掉多少、省了多少 | — |
@@ -479,7 +479,7 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 | `ctm_status` | 看代理在不在跑、端口和上游是什么、账本里搬了多少块 |
 | `ctm_start` | 在 DSH 里起代理：上游填真实 API 地址（如 `https://api.deepseek.com`），端口默认 18789；只影响把 baseURL 指过来的客户端 |
 | `ctm_stop` | 停掉代理；账本和墓碑都不动，只是不再接新请求 |
-| `ctm_compact` | 会话层搬家：把这个会话里最老最大的工具结果换成墓碑，原文进账本；`minChars` / `preserveRecent` 可调，`keepBytes` 不给就按窗口算（窗口 × 8%，夹 8 KB–512 KB） |
+| `ctm_compact` | 会话层搬家：把这个会话里最老最大的工具结果换成墓碑，原文进账本；`minChars`（字节）/ `preserveRecent`（条）可调，`keepBytes`（字节）不给就按窗口算（窗口 × 8%，夹 8 KB–512 KB） |
 
 ## 许可
 

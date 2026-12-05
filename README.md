@@ -405,9 +405,9 @@ Each of the six was run in its own Docker container (`node:22-bookworm`) against
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--keep-bytes` | 262144 (256 KB) | how many bytes of tool output to keep per session |
-| `--min-block` | 512 | smallest single block worth moving |
-| `--preserve-recent` | 6 | keep the newest 6 results untouched |
+| `--keep-bytes` | 256 KB (262,144 bytes) | how many bytes of tool output to keep per session |
+| `--min-block` | 512 B | smallest single block worth moving |
+| `--preserve-recent` | 6 results | keep the newest 6 results untouched |
 | `--mitm-hosts a,b` | empty | **add** hosts to decrypt (the 8 defaults stay) |
 | `--mitm-hosts-only` | off | only host list from `--mitm-hosts` |
 | `--mitm-all` | off | decrypt every host (debugging only) |
@@ -462,7 +462,7 @@ Thirteen `ctm` commands, plus four plugin tools that live inside a DSH session â
 | `ctm mitm [--forget <host>\|--clear]` | Shows and edits the MITM blocklist: which hosts failed the handshake, minutes until retry; `--forget` retries now, `--clear` empties it | `--forget` `--clear` |
 | `ctm env [--combined]` | Prints the certificate variables for a client; `--combined` builds own root + system roots for replace-style variables, `--refresh` re-exports | `--combined` `--refresh` |
 | `ctm list` | What was moved recently: id, time, tool, why it moved, first 70 chars of the snippet | `--session` `--limit 20` |
-| `ctm show <id>` | Prints the original back, decompressed | `--head 4000` |
+| `ctm show <id>` | Prints the original back, decompressed | `--head 4000` (characters) |
 | `ctm search <term>` | Finds text inside originals: FTS5 trigram first, LIKE when no index exists | `--limit 10` |
 | `ctm prune` | Retention sweep: deletes only the compressed bytes in blobs; tombstones and index rows stay forever | `--full-days 7` `--keep-days 30` `--pin-factor 3` `--vacuum` |
 | `ctm stats` | Ledger totals: blocks, raw bytes, how much was pruned, how much was saved | â€” |
