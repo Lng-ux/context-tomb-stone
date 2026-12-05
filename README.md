@@ -242,6 +242,16 @@ This observer exists only in the DSH plugin; the proxy, hooks and log recovery d
 
 ## Seven ways in
 
+The three rewrite layers do different jobs. Pick with this in mind:
+
+| Path | What gets rewritten | How often | Where the original lives |
+| --- | --- | --- | --- |
+| Proxy / base URL | the outgoing request body | **re-rewritten on every pass** (same bytes reuse the same tombstone, so the text is stable and the prefix cache still hits) | in the client's own history; the ledger is a copy |
+| Native hooks | the tool result, before the client persists it | once | ledger only |
+| DSH plugin | the session surface itself | once | ledger only |
+
+So the proxy path is **rewriting in transit**, not moving the original away — the original never left the client's history. To bring it back: `ctm show <id>`, then append that text as a **new message at the end**; don't splice it back into the middle of history, or everything from that point has to be re-decoded.
+
 One ledger, several doors; which one you get depends on whether the client leaves a seam.
 
 | # | Path | Best for | Certs / privileges | Saves tokens | Status |

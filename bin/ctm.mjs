@@ -320,6 +320,11 @@ async function main(argv) {
       console.log(`\n原文 ${blob.raw_size} 字节，显示前 ${head} 字符：\n`)
     }
     console.log(text.slice(0, blob.codec === 'headtail' ? text.length : head))
+    if (!flags.includes('--no-hint')) {
+      process.stderr.write(
+        '\n（要喂给模型：把这段作为新消息追加到对话末尾，别改写历史中段——中段一改，从那一块起的缓存全部重算。）\n',
+      )
+    }
     return
   }
 
