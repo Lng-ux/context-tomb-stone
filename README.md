@@ -475,12 +475,23 @@ Thirteen `ctm` commands, plus four plugin tools that live inside a DSH session �
 
 ### DSH plugin tools
 
+Four tools are registered inside DSH, but **only one touches the session**. The other three are a remote control for the proxy outside it — keep them apart.
+
+**Session layer (rewrites the conversation — this one only)**
+
 | Tool | What it does |
 | :-- | :-- |
-| `ctm_status` | Whether the proxy is running, its port and upstream, and how much the ledger has moved |
-| `ctm_start` | Starts the proxy from inside DSH: pass the real upstream (e.g. `https://api.deepseek.com`), port defaults to 18789; only clients pointed at it are affected |
-| `ctm_stop` | Stops the proxy; ledger and tombstones stay put, it just takes no new requests |
-| `ctm_compact` | Session-level move: the oldest and largest tool results in this session become tombstones, originals go to the ledger; `minChars` / `preserveRecent` are tunable, and omitting `keepBytes` derives it from the window (8%, clamped to 8 KB-512 KB) |
+| `ctm_compact` | Session-layer move: the oldest and largest tool results in this session become tombstones, originals go to the ledger; `minChars` (bytes) / `preserveRecent` (results) are tunable, and omitting `keepBytes` (bytes) derives it from the window (8%, clamped to 8 KB-512 KB). **No network, no certificate, no `baseURL`** |
+
+**Proxy remote control (starts or stops the process outside the session)**
+
+| Tool | What it does |
+| :-- | :-- |
+| `ctm_status` | Whether `ctm proxy` is running, its port and upstream, and how much the ledger has moved |
+| `ctm_start` | Starts `ctm proxy` on this machine: pass the real upstream (e.g. `https://api.deepseek.com`), port defaults to 18789; only clients pointed at it are affected — DSH's own session does not go through it |
+| `ctm_stop` | Stops that proxy; ledger and tombstones stay put, it just takes no new requests |
+
+In one line: **`ctm_compact` is the session layer, the other three are the proxy layer** — the plugin gives you the first, the rest just save you a terminal.
 
 ## License
 
