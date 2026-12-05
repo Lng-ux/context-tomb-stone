@@ -38,7 +38,7 @@ ctm proxy            # local proxy on http://127.0.0.1:18789
 
 Requires **Node 22 or newer** (`engines.node >= 22.16` is already declared in `package.json`; the ledger uses Node's built-in `node:sqlite`, and older releases only fail with a missing-module error).
 
-Details in “Seven ways in”.
+Details in “Seven cases”.
 
 ---
 
@@ -240,7 +240,7 @@ When it does speak, it appends a single `<system-reminder>` line to the tail of 
 
 This observer exists only in the DSH plugin; the proxy, hooks and log recovery do not need it.
 
-## Seven ways in
+## Seven cases
 
 **Separate the three layers first — mixing them up is the usual confusion.**
 
@@ -283,9 +283,9 @@ The three rewrite layers do different jobs. Pick with this in mind:
 
 So the proxy path is **rewriting in transit**, not moving the original away — the original never left the client's history. To bring it back: `ctm show <id>`, then append that text as a **new message at the end**; don't splice it back into the middle of history, or everything from that point has to be re-decoded.
 
-One ledger, several doors; which one you get depends on whether the client leaves a seam.
+One ledger, seven cases; which one you get depends on whether the client leaves a seam.
 
-| # | Path | Best for | Certs / privileges | Saves tokens | Status |
+| # | Case | Best for | Certs / privileges | Saves tokens | Status |
 | --- | --- | --- | --- | --- | --- |
 | 1 | DSH in-process plugin (`ctm_compact`) | DeepSeek Harness | none | yes | shipped |
 | 2 | Native hooks `ctm hook` | Claude Code, Gemini CLI | none | yes | implemented, self-tested |

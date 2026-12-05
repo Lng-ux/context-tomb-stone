@@ -11,7 +11,7 @@ MITM 这一层从「能用」改到「不会坑人」，同时把它和「baseUR
 - **路径没匹配不再静默**：白名单域名解开了、但路径不在改写范围时，记一行日志。
 - **`ctm env --combined`**：生成「本机根 + Windows 系统根」合并包，`ctm run` 对 `SSL_CERT_FILE` / `CURL_CA_BUNDLE` 这类替换型变量改用合并包，不再误伤别的 https；`NODE_EXTRA_CA_CERTS` 仍给单个根（追加型，安全）。
 - 新增 `test/mitm-hosts.mjs`、`test/fallthrough.mjs`、`test/combined.mjs`，都已进 `npm test`。
-- 两份 README 的「七种接入方式」开头新增 A/B/C 三层架构图解：会话层（插件/钩子）、转发层（baseURL）、MITM 层（系统代理），并写明「换 baseURL 的是 B，装根证书的是 C，改会话表面的是 A」。
+- 两份 README 的「七种情况」一节开头新增 A/B/C 三层架构图解：会话层（插件/钩子）、转发层（baseURL）、MITM 层（系统代理），并写明「换 baseURL 的是 B，装根证书的是 C，改会话表面的是 A」。
 
 ### 其他
 
@@ -101,14 +101,14 @@ MITM 这一层从「能用」改到「不会坑人」，同时把它和「baseUR
 - 钩子档改的是「刚返回」的结果，属于中段修改，**会付一次前缀缓存重算**；收益是之后每一轮都省。代理/插件档同理。想完全不付重算，就在折叠那一刻批量搬（`ctm_compact`）。
 
 
-**七种接入方式**——每一条独立工作，互不依赖，认不出就原样放行。
+**七种情况**——每一条独立工作，互不依赖，认不出就原样放行。
 
 - 新增原生钩子档 `ctm hook claude|gemini`（`lib/hooks.mjs`）：Claude Code 用 `PostToolUse.updatedToolOutput` 按原形状换掉工具结果；Gemini CLI 用 `AfterTool` 的 `decision:"deny"` + `reason`。不开端口、不装证书、不碰登录；stdout 只写钩子 JSON，认不出/解析失败/账本开不了一律安静退出 0。
 - 新增 `/ctm/<绝对 URL>` 前缀档：任何能填 `baseURL` 的客户端写 `http://127.0.0.1:18789/ctm/https://api.deepseek.com` 即可。
 - 新增启动器档 `ctm run -- <命令>`（`lib/launcher.mjs`）：临时起代理，只给这条命令塞代理与证书环境变量。
 - 新增 `ctm preset <客户端>`：直接打印该客户端该填的 baseURL 片段。
 - 隔离加固：DSH 插件（`lib/dsh-plugin.mjs`）不依赖代理/证书模块，代理在 `lib/host.js` 里改成用到时才加载；插件注册与执行都有兜底，失败只写日志、不把宿主拖垮；`CTM_HOME` 不可写时钩子不报错。
-- 文档：两份 README 都加了「七种接入方式」对照表与两家钩子的配置片段。
+- 文档：两份 README 都加了「七种情况」对照表与两家钩子的配置片段。
 
 ## 0.1.2 — 2026-12-01
 
