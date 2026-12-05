@@ -1,4 +1,4 @@
-# 0.3 待办（2026-12-05 夜；1–5 已于当晚实现并测试，6 仍待办）
+# 0.3 待办（2026-12-05 夜；六条全部实现，随 0.3.0 发布）
 
 顺序按「先修 bug，再做体验，最后做加法」。每条都写清决定，不留二次讨论。
 
@@ -38,10 +38,11 @@
 - 改成：`[ctm:mitm] host 已解开，但路径不在改写范围（只改 chat/messages/responses/generateContent）`，每 host 只记一次。
 - 理由：静默失效比报错更难查。
 
-## 6. `ctm env --combined`
+## ✅ 6. `ctm env --combined`
 
 - 生成「我的根 + 系统根」合并的 `combined-ca.pem`，让 `SSL_CERT_FILE` / `CURL_CA_BUNDLE` 这类**替换型**变量不再误伤别的 https。
 - 现状风险：`lib/launcher.mjs:11-27` 六个变量全指向只有我们自己根的 `root-ca.pem`；Node 的 `NODE_EXTRA_CA_CERTS` 是追加没事，但 curl/Python/git 会被误伤。
+- 已实现：`lib/ca.mjs` 的 `buildCombinedBundle`（PowerShell 导出两处 Root 库 → DER 转 PEM → 去重合并，缓存到 `combined-ca.pem`，`--refresh` 重导）；`proxyEnv(port, caFile, bundleFile)` 对替换型变量用合并包；`ctm env --combined` 打印写法。实测 60 张系统根 + 1 张本机根。
 
 ## 记账
 
