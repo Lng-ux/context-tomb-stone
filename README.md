@@ -428,9 +428,14 @@ Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so
 ## Boundaries
 
 - **Never writes harness logs.** Not a byte on disk (recovery is read-only).
-- **Never touches auth.** Only tool results inside chat requests. Do not point the global default base URL at the proxy — that drags sign-in along (I have the scar; see CHANGELOG).
+- **The auth semantics are untouched.** Only tool results inside chat requests are rewritten; auth headers and token-refresh bodies pass through byte-for-byte. With MITM on, sign-in traffic does *pass through* the proxy (that is what makes it coverable), but auth requests are not rewritten — the proxy never gets there by rewriting auth. Do not point the global default inference base URL at the proxy: that drags sign-in along (it left a scar; see CHANGELOG).
 - **Never phones home.** Ledger, certificates, fingerprints stay local.
-- **MITM is on by default, allow-list only.** It is what lets sign-in clients be covered; only allow-listed API domains are decrypted, everything else tunnels untouched, and the root certificate goes into the current user store only. Turn it off with `--no-mitm`, skip the certificate with `--no-ca-install`.
+- **MITM is on by default, allow-list only.** Covering sign-in clients is the whole point of decrypting, but only allow-listed hosts are decrypted (eight built in; `--mitm-hosts` adds, `--mitm-hosts-only` replaces), and everything else tunnels untouched. The root certificate goes into the current user store only; `--no-mitm` / `--no-ca-install` turn it off.
+- **The list is live, but nothing is guessed.** A real host typed in a `/ctm/` prefix is remembered (`mitm-hosts.json`); beyond that, no client configs are scanned and no full decryption happens.
+- **Failures heal themselves.** A host that fails the handshake is tunnelled and retried after 15 / 30 / 60 minutes (capped); trusting the CA, or a successful `ctm ca --install`, clears it immediately. `ctm mitm` lists it, `--forget <host>` retries now, and every failure prints the next step you can paste.
+- **Only chat paths are touched.** Even on an allowed host, only `chat/completions`, `v1/messages`, `v1/responses` and `generateContent` bodies are rewritten; other paths pass through, and an allowed host on an unknown path logs one line instead of failing silently.
+- **No trust is forced on the system.** Replace-style variables (`SSL_CERT_FILE`, `CURL_CA_BUNDLE`) get the combined bundle (own root + system roots via `ctm env --combined`), so other https traffic keeps validating; `ctm run` scopes the variables to one child process.
+- **Retrieval never rewrites history.** `ctm show <id>` only reads the ledger and does not touch the session; to feed the text back to the model, append it at the end of the conversation, never splice it into the middle.
 
 ## Troubleshooting
 
