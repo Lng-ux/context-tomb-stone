@@ -1,5 +1,6 @@
 /** 安装路径验证：不同平台的 home 环境变量下，数据目录/账本路径是否落在该落的地方 */
 import { execFileSync } from 'node:child_process'
+import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -21,11 +22,17 @@ const cases = [
     env: { XDG_STATE_HOME: sub('C:', 'xdg-state') },
     check: (r) => r.defaultDb === sub('C:', 'xdg-state', 'context-tomb-stone', 'ledger.sqlite'),
   },
-  {
-    name: 'LOCALAPPDATA（Windows）',
-    env: { LOCALAPPDATA: sub('C:', 'Users', 'x', 'AppData', 'Local') },
-    check: (r) => r.defaultDb === sub('C:', 'Users', 'x', 'AppData', 'Local', 'context-tomb-stone', 'ledger.sqlite'),
-  },
+  process.platform === 'win32'
+    ? {
+        name: 'LOCALAPPDATA（Windows）',
+        env: { LOCALAPPDATA: sub('C:', 'Users', 'x', 'AppData', 'Local') },
+        check: (r) => r.defaultDb === sub('C:', 'Users', 'x', 'AppData', 'Local', 'context-tomb-stone', 'ledger.sqlite'),
+      }
+    : {
+        name: 'LOCALAPPDATA 在非 Windows 被忽略',
+        env: { LOCALAPPDATA: sub('C:', 'Users', 'x', 'AppData', 'Local') },
+        check: (r) => r.defaultDb === sub(os.homedir(), '.local', 'state', 'context-tomb-stone', 'ledger.sqlite'),
+      },
   {
     name: 'DSH_HOME（原料目录）',
     env: { DSH_HOME: sub('E:', 'dsh-home') },
