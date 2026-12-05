@@ -30,8 +30,8 @@ ctm proxy            # local proxy on http://127.0.0.1:18789
 | You use | One line |
 | --- | --- |
 | DeepSeek Harness | just install; the DSH plugin exposes `ctm_compact` |
-| Claude Code | `ctm hook install claude`, paste into `settings.json` |
-| Gemini CLI | `ctm hook install gemini`, same idea |
+| Claude Code | add a `ctm hook claude` hook to `settings.json` (snippet below) |
+| Gemini CLI | same, with `ctm hook gemini` |
 | any client with a `baseURL` | `http://127.0.0.1:18789/ctm/https://api.deepseek.com` |
 | sign-in clients (Claude Code, …) | `ctm run -- claude` |
 | system-proxy only | `HTTP(S)_PROXY=http://127.0.0.1:18789` |
@@ -92,7 +92,7 @@ Three triggers, all **on demand — no background polling, no periodic scan**:
 | :-- | :-- | :-- |
 | Right after a tool returns | native hooks / the DSH plugin (`ctm_compact`) | smallest — that turn is recomputed anyway |
 | Just before compaction | prefix proxy / launcher | shares the compaction request |
-| Manually | `ctm compact`, the request boundary in `ctm proxy` | whatever you asked for |
+| Manually | `ctm_compact` from DSH; otherwise the request boundary in `ctm proxy` | whatever you asked for |
 
 Only **tool results** are ever moved. User messages and model replies are never touched.
 
@@ -246,9 +246,28 @@ DSH freezes the assembled request, so a plugin cannot rewrite it; what it can re
 
 ### 2. Native hooks (Claude Code / Gemini CLI)
 
-```bash
-ctm hook install claude
-ctm hook install gemini
+Paste this into Claude Code's `settings.json` (`ctm` must be on PATH):
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "ctm hook claude" }] }
+    ]
+  }
+}
+```
+
+Gemini CLI is the same idea, with a different event and command:
+
+```json
+{
+  "hooks": {
+    "AfterTool": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "ctm hook gemini" }] }
+    ]
+  }
+}
 ```
 
 The hook reads stdin and writes only the patch to stdout:
@@ -327,7 +346,7 @@ Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so
 - **Never writes harness logs.** Not a byte on disk (recovery is read-only).
 - **Never touches auth.** Only tool results inside chat requests. Do not point the global default base URL at the proxy — that drags sign-in along (I have the scar; see CHANGELOG).
 - **Never phones home.** Ledger, certificates, fingerprints stay local.
-- **MITM is an explicit option.** Needed only to cover sign-in clients; allow-list only.
+- **MITM is on by default, allow-list only.** It is what lets sign-in clients be covered; only allow-listed API domains are decrypted, everything else tunnels untouched, and the root certificate goes into the current user store only. Turn it off with `--no-mitm`, skip the certificate with `--no-ca-install`.
 
 ## Troubleshooting
 
@@ -343,17 +362,35 @@ Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so
 
 ---
 
-## Commands
+## Tools
 
-```
-ctm proxy [--port 18789] [--upstream URL] [--no-mitm] [--no-ca-install]
-ctm run -- <cmd>
-ctm preset <claude|codex|gemini|qwen|opencode|aider|cursor>
-ctm hook <claude|gemini>            # hook mode, reads stdin
-ctm hook install <claude|gemini>    # print the config snippet
-ctm list / show <id> / search <term>
-ctm prune / stats / where / env / ca
-```
+Twelve `ctm` commands, plus four plugin tools that live inside a DSH session — no terminal needed.
+
+### CLI
+
+| Command | What it does | Common flags |
+| :-- | :-- | :-- |
+| `ctm proxy` | The main program: a request-side proxy on this machine. Big, already-consumed tool results become tombstones; everything else is forwarded untouched. If billion-context is listening on 18787 it chains automatically | `--upstream` `--port 18789` `--keep-bytes` `--min-block` `--preserve-recent` `--no-mitm` `--no-ca-install` `--no-chain` `--bili-port` |
+| `ctm run -- <cmd>` | Launcher: starts a temporary proxy on a random port and injects the proxy and certificate variables into that one command only; cleaned up on exit — use it for sign-in clients without touching system env | everything after `--` |
+| `ctm preset <name>` | Prints the baseURL snippet for each client | claude / codex / gemini / qwen / opencode / aider / cursor |
+| `ctm hook <claude\|gemini>` | Native-hook mode: reads the hook JSON on stdin and writes only the rewritten result to stdout; on a bad payload or unreadable ledger it stays silent and lets the result through | `claude` / `gemini` |
+| `ctm ca [--install\|--uninstall]` | Root certificate: with no flag, prints path, fingerprint and trust state; with a flag, installs into or removes it from the current user's trust store | `--install` `--uninstall` |
+| `ctm env` | Prints how to give a client the certificate variables (bash / PowerShell / curl) | — |
+| `ctm list` | What was moved recently: id, time, tool, why it moved, first 70 chars of the snippet | `--session` `--limit 20` |
+| `ctm show <id>` | Prints the original back, decompressed | `--head 4000` |
+| `ctm search <term>` | Finds text inside originals: FTS5 trigram first, LIKE when no index exists | `--limit 10` |
+| `ctm prune` | Retention sweep: deletes only the compressed bytes in blobs; tombstones and index rows stay forever | `--full-days 7` `--keep-days 30` `--pin-factor 3` `--vacuum` |
+| `ctm stats` | Ledger totals: blocks, raw bytes, how much was pruned, how much was saved | — |
+| `ctm where` | Data directory, ledger path, whether the file exists | — |
+
+### DSH plugin tools
+
+| Tool | What it does |
+| :-- | :-- |
+| `ctm_status` | Whether the proxy is running, its port and upstream, and how much the ledger has moved |
+| `ctm_start` | Starts the proxy from inside DSH: pass the real upstream (e.g. `https://api.deepseek.com`), port defaults to 18789; only clients pointed at it are affected |
+| `ctm_stop` | Stops the proxy; ledger and tombstones stay put, it just takes no new requests |
+| `ctm_compact` | Session-level move: the oldest and largest tool results in this session become tombstones, originals go to the ledger; `keepBytes` / `minChars` / `preserveRecent` are tunable |
 
 ## License
 

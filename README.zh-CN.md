@@ -30,8 +30,8 @@ ctm proxy            # 起一个本地代理，基址 http://127.0.0.1:18789
 | 你在用什么 | 一行命令 |
 | --- | --- |
 | DeepSeek Harness | 装包即可（DSH 插件自动挂上），再用 `/ctm` 的 `ctm_compact` |
-| Claude Code | `ctm hook install claude` 会把钩子片段打出来，贴进 `settings.json` |
-| Gemini CLI | `ctm hook install gemini`，同上 |
+| Claude Code | 在 `settings.json` 里加一条 `ctm hook claude`（片段见「原生钩子」一节） |
+| Gemini CLI | 同上，命令换成 `ctm hook gemini` |
 | 能填 baseURL 的客户端 | baseURL 写 `http://127.0.0.1:18789/ctm/https://api.deepseek.com` |
 | 登录态客户端（Claude Code 等） | `ctm run -- claude`（起完自动清理） |
 | 只能设系统代理的 | `HTTP(S)_PROXY=http://127.0.0.1:18789` |
@@ -92,7 +92,7 @@ ctm proxy            # 起一个本地代理，基址 http://127.0.0.1:18789
 | :-- | :-- | :-- |
 | 工具结果刚回来 | 原生钩子 / DSH 插件（`ctm_compact`） | 最小，这一轮本来就要重算 |
 | 折叠临界点之前 | 前缀代理 / 启动器 | 和折叠同一次请求，顺手 |
-| 手动 | `ctm compact`、`ctm proxy` 的请求边界 | 按你喊的那一次 |
+| 手动 | DSH 里的 `ctm_compact`；其余走 `ctm proxy` 的请求边界 | 按你喊的那一次 |
 
 搬的永远只有**工具结果**；用户消息、模型回复一个字节都不动。
 
@@ -248,9 +248,28 @@ DSH 的模型请求是深冻结的，插件改不了请求体；能改的是会�
 
 ### 2. 原生钩子（Claude Code / Gemini CLI）
 
-```bash
-ctm hook install claude    # 打印片段，贴进 settings.json
-ctm hook install gemini
+把下面这段贴进 Claude Code 的 `settings.json`（钩子命令走 PATH 里的 `ctm`）：
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "ctm hook claude" }] }
+    ]
+  }
+}
+```
+
+Gemini CLI 同理，把事件和命令换成：
+
+```json
+{
+  "hooks": {
+    "AfterTool": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "ctm hook gemini" }] }
+    ]
+  }
+}
 ```
 
 钩子读 stdin、只把改动写回 stdout：
@@ -331,7 +350,7 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 - **不写任何 harness 的会话日志**：磁盘上一个字节都不改（日志兜底只读）。
 - **不动认证**：只改聊天请求里的工具结果；登录/续期走原路。别用全局环境变量把默认地址整个指过来——那会把认证一起带走（我踩过，见 CHANGELOG）。
 - **不联网**：账本、证书、指纹全在本机；代理只转发到你填的上游。
-- **MITM 是显式可选项**：要覆盖登录态才需要，且只解名单内域名。
+- **MITM 默认开、只解白名单**：要覆盖登录态就得解 TLS，但只解名单内域名，其余原样隧道；根证书只装进当前用户信任库。不想开 `--no-mitm`，不装证书 `--no-ca-install`。
 
 ## 故障排查
 
@@ -347,17 +366,35 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 
 ---
 
-## 命令速查
+## 工具一览
 
-```
-ctm proxy [--port 18789] [--upstream URL] [--no-mitm] [--no-ca-install]
-ctm run -- <命令>
-ctm preset <claude|codex|gemini|qwen|opencode|aider|cursor>
-ctm hook <claude|gemini>            # 钩子模式，读 stdin
-ctm hook install <claude|gemini>    # 打印配置片段
-ctm list / show <id> / search <词>
-ctm prune / stats / where / env / ca
-```
+`ctm` 命令一共 12 个；DSH 里另有 4 个插件工具，不用开终端。
+
+### CLI
+
+| 命令 | 干什么的 | 常用参数 |
+| :-- | :-- | :-- |
+| `ctm proxy` | 主程序：在本机起请求侧代理，把请求里大块的、已经用过的工具结果换成墓碑，其余原样转发；启动时探测到 18787 上的 billion-context 会自动串联 | `--upstream` `--port 18789` `--keep-bytes` `--min-block` `--preserve-recent` `--no-mitm` `--no-ca-install` `--no-chain` `--bili-port` |
+| `ctm run -- <命令>` | 启动器：临时起一个随机端口代理，把代理和证书变量只塞给这一条命令，退出即清理；登录态客户端用它，不碰系统环境 | `--` 之后原样传给子进程 |
+| `ctm preset <name>` | 打印各客户端 baseURL 该怎么填 | claude / codex / gemini / qwen / opencode / aider / cursor |
+| `ctm hook <claude\|gemini>` | 原生钩子模式：从 stdin 读钩子 JSON，只把改写后的结果写回 stdout；解析失败或账本打不开就安静放行，绝不弄丢客户端的工具结果 | `claude` / `gemini` |
+| `ctm ca [--install\|--uninstall]` | 根证书：不带参数看路径、指纹、是否已信任；带参数装进或撤出「当前用户」信任库 | `--install` `--uninstall` |
+| `ctm env` | 打印这台机器上给客户端塞证书变量的写法（bash / PowerShell / curl） | — |
+| `ctm list` | 最近搬走了哪些块：编号、时间、工具名、搬走原因、片段前 70 字 | `--session` `--limit 20` |
+| `ctm show <id>` | 按编号取回原文，解压后整段打印 | `--head 4000` |
+| `ctm search <词>` | 在原文里找：先走 FTS5 trigram 索引，没有索引退到 LIKE | `--limit 10` |
+| `ctm prune` | 按保留期清理：只删 blobs 里那串压缩字节，墓碑和索引永久保留 | `--full-days 7` `--keep-days 30` `--pin-factor 3` `--vacuum` |
+| `ctm stats` | 账本总体：块数、原文总字节、已清掉多少、省了多少 | — |
+| `ctm where` | 数据目录、账本路径、文件在不在 | — |
+
+### DSH 插件工具
+
+| 工具 | 干什么的 |
+| :-- | :-- |
+| `ctm_status` | 看代理在不在跑、端口和上游是什么、账本里搬了多少块 |
+| `ctm_start` | 在 DSH 里起代理：上游填真实 API 地址（如 `https://api.deepseek.com`），端口默认 18789；只影响把 baseURL 指过来的客户端 |
+| `ctm_stop` | 停掉代理；账本和墓碑都不动，只是不再接新请求 |
+| `ctm_compact` | 会话层搬家：把这个会话里最老最大的工具结果换成墓碑，原文进账本；`keepBytes` / `minChars` / `preserveRecent` 可调 |
 
 ## 许可
 
