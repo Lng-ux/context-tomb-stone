@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.3 — 2026-12-05
+
+容器里把五家 harness 真跑了一遍，顺手修掉两个只有真客户端才会踩到的兼容问题。
+
+### 修复
+
+- **Gemini CLI 的工具结果读不到**：新版 gemini-cli 把结果放在 `contents[].parts[].functionResponse.response.output`，旧代码只认 `.result`，于是永远搬不动。现在两个字段都认（`lib/rewrite.mjs`），并补了 `gemini-output` 回归用例。
+- **OpenAI chat 形状的 `role: "tool"` 内容数组**：qwen-code 一类客户端把工具结果写成 `content: [{type: "text", text}]`，旧代码只处理字符串。现在两种都处理，并补了 `openai-tool-array` 回归用例。
+
+### 验证
+
+- Docker（`node:22-bookworm`）里逐个跑过 Claude Code、Codex CLI 0.174、Gemini CLI、Qwen Code、opencode：假上游 + `ctm proxy` 前缀路由，确认墓碑出现在下一轮请求里；DeepSeek Harness 是桌面应用，留在本机真机验。两份 README 顶部都加了这张实测表。
+
 ## 未发布
 
 - **Node 版本先拦一下**：`lib/preflight.mjs` 在任何重模块加载前检查 Node 主版本，低于 22 直接打印一句人话并退出（原来是 `node:sqlite` 找不到，报错莫名其妙）。`engines.node >= 22.16` 原本就在 `package.json` 里，这次只是让运行时也友好。

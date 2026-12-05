@@ -14,6 +14,19 @@
 
 The icons are the harnesses we've verified most carefully — not the limit. Anything that can point a base URL at `ctm proxy`, run `ctm run -- <cmd>`, or has a tool-result hook works too.
 
+### Verified (2026-12-05)
+
+Each of the six was run in its own Docker container (`node:22-bookworm`) against a fake upstream, one round of "tool output → next request", to see the tombstone land in the context:
+
+| Client | Way in | What we saw |
+| --- | --- | --- |
+| Claude Code | hook (`PostToolUse`) | 104.3 KB tool result → 87.9 KB request body; the `tool_result` carries the tombstone |
+| Codex CLI 0.174 | base URL (Responses) | `function_call_output` 12 KB → a 157-char tombstone |
+| Gemini CLI | hook (`AfterTool`) / base URL | 63.8 KB → 47.5 KB; `functionResponse.response.output` swapped |
+| Qwen Code | base URL (chat completions) | one block moved in each of two rounds; tombstone inside `content: [{type:'text'}]` |
+| opencode | base URL (chat completions) | tombstone present in a 30.5 KB request |
+| DeepSeek Harness | native plugin | desktop app, won't fit in a container; verified on a real machine (496 blocks, ~465 K tokens in one session) |
+
 **An artificial metamemory for coding agents.** Big tool results leave the context window; a one-line tombstone carrying their metadata stays where they were. The originals go to a local ledger and come back byte-for-byte.
 
 No summarising, no truncation, no information loss — **lossless, and simply not paid for on every turn.**

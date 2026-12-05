@@ -16,6 +16,15 @@ const openai = {
   ],
 }
 
+const openaiToolArray = {
+  messages: [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run_shell_command', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: [{ type: 'text', text: big('qwen') }] },
+  ],
+  model: 'chat-x',
+}
+
 const anthropic = {
   model: 'x',
   messages: [
@@ -36,7 +45,13 @@ const gemini = {
   contents: [{ role: 'user', parts: [{ functionResponse: { name: 'bash', response: { result: big('gem') } } }] }],
 }
 
-for (const [name, body] of [['openai', openai], ['anthropic', anthropic], ['responses', responses], ['gemini', gemini]]) {
+// gemini-cli 现在把字符串结果放在 response.output（旧版是 response.result），两个都要认
+const geminiOutput = {
+  contents: [{ role: 'user', parts: [{ functionResponse: { name: 'run_shell_command', response: { output: big('gem2') } } }] }],
+  model: 'gemini-x',
+}
+
+for (const [name, body] of [['openai', openai], ['anthropic', anthropic], ['responses', responses], ['gemini', gemini], ['gemini-output', geminiOutput], ['openai-tool-array', openaiToolArray]]) {
   const blocks = extractToolResults(body)
   ok(blocks.length === 1, `${name}: 应认出 1 块，实际 ${blocks.length}`)
   if (blocks.length !== 1) continue
