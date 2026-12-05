@@ -36,6 +36,8 @@ ctm proxy            # local proxy on http://127.0.0.1:18789
 | sign-in clients (Claude Code, …) | `ctm run -- claude` |
 | system-proxy only | `HTTP(S)_PROXY=http://127.0.0.1:18789` |
 
+Requires **Node 22 or newer** (`engines.node >= 22.16` is already declared in `package.json`; the ledger uses Node's built-in `node:sqlite`, and older releases only fail with a missing-module error).
+
 Details in “Seven ways in”.
 
 ---

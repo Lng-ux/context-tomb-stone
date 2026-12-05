@@ -36,6 +36,8 @@ ctm proxy            # 起一个本地代理，基址 http://127.0.0.1:18789
 | 登录态客户端（Claude Code 等） | `ctm run -- claude`（起完自动清理） |
 | 只能设系统代理的 | `HTTP(S)_PROXY=http://127.0.0.1:18789` |
 
+需要 **Node 22 或更新**（`package.json` 已声明 `engines.node >= 22.16`；账本用的是 Node 自带的 `node:sqlite`，更老的版本没有这个模块，跑起来只会报「找不到模块」）。
+
 细节在下面「七种接入方式」。
 
 ---

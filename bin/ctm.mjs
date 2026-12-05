@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import '../lib/preflight.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { openStore, decompress } from '../lib/store.mjs'
