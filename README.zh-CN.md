@@ -40,6 +40,13 @@ ctm proxy            # 起一个本地代理，基址 http://127.0.0.1:18789
 
 细节在下面「七种情况」。
 
+**先分清两种认证形态，再接。**
+
+- **key 在客户端自己的配置里。** 客户端用什么头由它自己决定——`Authorization: Bearer …`、`x-api-key: …`、`api-key: …`、`?key=…`。ctm 不读、不存、也不改写，头原样透传；填上游真能认的 key（自己的，或中转站的）。上游本来不要 key、客户端却非填一个的，填个占位就行——ctm 不校验。
+- **登录态（订阅 / OAuth）。** 没有 key 可填，端点写死在客户端里，换 `baseURL` 够不着——用 `ctm run -- <客户端>`（或 `HTTP(S)_PROXY=http://127.0.0.1:18789`）。根证书只解决「信不信得过本地代理」，跟登录本身无关。
+
+> 这两种混了，是 401 被怪到代理头上的常见原因：key 形态是情况 3，登录态是情况 4。
+
 ---
 
 ## 为什么需要它
@@ -227,17 +234,21 @@ ctm search 端口          按关键词找（FTS5 trigram 索引，中英文都�
 
 ### 9. 提醒：它不替你搬，只提醒你该搬了
 
-DSH 插件在 `agent/pre-step` 挂一个观察者，每步算两件事：这个会话里工具结果的**总量**，和**预算**（窗口 × 8%，夹在 8 KB–512 KB 之间；拿不到窗口时 256 KB）。两个条件都满足才开口：
+DSH 插件在 `agent/pre-step` 挂一个观察者，每步算两件事：这个会话里工具结果的**总量**，和上次提醒之后**真正新攒下多少**（累计值；总量变少——比如做过一次压缩——就清零重算）。下面三条都满足才开口：
 
-1. 上次提醒之后**新攒下**的工具原文 ≥ 一个预算；
-2. 距上次提醒 ≥ 4 步（按会话分别计数）。
+1. **增长**：上次提醒之后新攒下的工具原文 ≥ 128 KB（固定步长，不随窗口大小漂）；
+2. **冷却**：距上次提醒 ≥ 20 个模型步，**且** ≥ 10 分钟（按会话分别计数）；
+3. **还有东西可搬**：可搬字节仍 ≥ 64 KB。
+
+一个例外：工具原文已经占满上下文窗口的 **60% 以上**时，不管增长够不够都会开口（真快满了，等不起下一档）。
 
 开口时它只在**这一轮消息的尾巴**加一行 `<system-reminder>`；同一会话里的旧提醒会在下一步先被剔掉，所以历史里最多留一份，不累积。**搬不搬、搬多少，仍然由模型按 `ctm_compact` 决定**——提醒本身不动任何工具结果。
 
 - 关掉：`CTM_REMIND=0`
-- 临时改门槛：`CTM_REMIND_MIN_BYTES`（字节）
-- 改冷却步数：`CTM_REMIND_COOLDOWN`
-- 日志：`%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log` 里的 `reminder · step=… · grown=…B · movable=…B · total=…B`
+- 增长步长：`CTM_REMIND_GROWTH_BYTES`（字节；旧名 `CTM_REMIND_MIN_BYTES` 仍可用）
+- 冷却：`CTM_REMIND_COOLDOWN`（模型步）和 `CTM_REMIND_COOLDOWN_MS`（毫秒）
+- 强制阈值：`CTM_REMIND_FORCE_PCT`（0–1，默认 0.6）
+- 日志：`%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log` 里的 `reminder · step=… · grown=…B · movable=…B · total=…B · window=… · pct=…`
 
 这个观察者只在 DSH 插件里；代理、钩子、日志兜底都不需要它。
 
@@ -351,6 +362,8 @@ OPENAI_BASE_URL=http://127.0.0.1:18789/ctm/https://api.deepseek.com
 
 `ctm preset claude|codex|gemini|qwen|opencode|aider|cursor` 会直接把该填的片段打出来。
 
+「key 形态」的意思是客户端带着自己的 key 来、ctm 原样转给上游；上面两行只换地址，不读也不校验 key。登录态客户端没有 key 可填，看情况 4。
+
 ### 4. 启动器（登录态客户端）
 
 ```bash
@@ -358,6 +371,8 @@ ctm run -- claude
 ```
 
 临时起一个随机端口的代理，把 `HTTP(S)_PROXY` 和证书变量只塞给这条命令；退出即清理。DeepSeek 的 `/v1/models` 经它返回真 401 —— 说明转发确实经过上游，不是假通。
+
+登录态客户端本来就没有 API key——认证是它自己的会话令牌，端点写死，`baseURL` 改不到它，所以 TLS 是唯一的缝。证书只让客户端信任本地代理，不解决也不需要解决登录。
 
 ### 5. 客户端/系统代理（MITM）
 

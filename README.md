@@ -40,6 +40,13 @@ Requires **Node 22 or newer** (`engines.node >= 22.16` is already declared in `p
 
 Details in “Seven cases”.
 
+**Two auth shapes — decide this before you connect.**
+
+- **The key lives in the client's own config.** Whatever header the client uses — `Authorization: Bearer …`, `x-api-key: …`, `api-key: …`, `?key=…` — is its business. ctm never reads, stores, or rewrites it: headers go through byte-for-byte. Put in a key the upstream actually accepts (your own, or the relay's). If the upstream wants no key but the client insists on one, any placeholder works — ctm does not check it.
+- **Sign-in state (subscription / OAuth).** There is no key to fill and the endpoint is hard-coded, so a `baseURL` swap cannot reach it — use `ctm run -- <client>` (or `HTTP(S)_PROXY=http://127.0.0.1:18789`). The root CA only settles “can I trust this local proxy”; it has nothing to do with the sign-in itself.
+
+> Mixing these two up is the usual reason a 401 gets blamed on the proxy: key mode is case 3, sign-in is case 4.
+
 ---
 
 ## Why
@@ -226,17 +233,21 @@ The plugin layer is cleaner (no network, no certificates, no address rewriting),
 
 ### 9. The nudge: it never moves anything for you
 
-The DSH plugin adds one `agent/pre-step` observer. Each step it measures two numbers for the session: how many bytes of tool results are in the window, and the budget (`window * 8%`, clamped to 8 KB-512 KB; 256 KB when the window is unknown). It speaks only when both hold:
+The DSH plugin adds one `agent/pre-step` observer. Each step it measures how many bytes of tool results sit in the window, and how many actually moved since the previous nudge (growth accumulates; it resets when the total drops, e.g. after a compaction). It speaks only when all of these hold:
 
-1. tool output accumulated since the previous nudge is at least one full budget;
-2. at least 4 steps have passed since the previous nudge (counted per session).
+1. **growth**: at least 128 KB of new tool output has accumulated since the previous nudge - a fixed step, independent of window size;
+2. **cooldown**: at least 20 model steps **and** 10 minutes have passed since the previous nudge (counted per session);
+3. **something left to move**: movable bytes are still >= 64 KB.
+
+One override: when tool output already fills **60% or more** of the context window, it speaks even if the growth step has not been reached.
 
 When it does speak, it appends a single `<system-reminder>` line to the tail of that step's messages; older copies are stripped on the next step, so at most one stays in history. Whether anything actually moves is still the model's call via `ctm_compact` - the nudge never touches a tool result itself.
 
 - Turn it off: `CTM_REMIND=0`
-- Override the threshold: `CTM_REMIND_MIN_BYTES` (bytes)
-- Change the cooldown: `CTM_REMIND_COOLDOWN`
-- Log: `reminder · step=... · grown=...B · movable=...B · total=...B` in `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log`
+- Growth step: `CTM_REMIND_GROWTH_BYTES` (bytes; the old `CTM_REMIND_MIN_BYTES` still works)
+- Cooldown: `CTM_REMIND_COOLDOWN` (steps) and `CTM_REMIND_COOLDOWN_MS` (milliseconds)
+- Forced threshold: `CTM_REMIND_FORCE_PCT` (0-1, default 0.6)
+- Log: `reminder · step=... · grown=...B · movable=...B · total=...B · window=... · pct=...` in `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log`
 
 This observer exists only in the DSH plugin; the proxy, hooks and log recovery do not need it.
 
@@ -347,6 +358,8 @@ OPENAI_BASE_URL=http://127.0.0.1:18789/ctm/https://api.deepseek.com
 
 `ctm preset claude|codex|gemini|qwen|opencode|aider|cursor` prints the right snippet.
 
+Key mode means the client brings its own key and ctm forwards it untouched; the two variables above change the address only — ctm neither rewrites nor checks the key. Sign-in clients have no key to fill: see case 4.
+
 ### 4. Launcher (sign-in clients)
 
 ```bash
@@ -354,6 +367,8 @@ ctm run -- claude
 ```
 
 Spins an ephemeral port, hands `HTTP(S)_PROXY` and the CA env vars to that command only, cleans up on exit. `fetch('https://api.deepseek.com/v1/models')` through it returns a real 401 — proof the traffic really goes upstream.
+
+A sign-in client has no API key at all — it authenticates with its own session token against a hard-coded endpoint, so `baseURL` cannot reach it and TLS is the only seam. The certificate settles trust in the local proxy, not the sign-in.
 
 ### 5. Client / system proxy (MITM)
 
