@@ -254,6 +254,17 @@ When it does speak, it appends a single `<system-reminder>` line to the tail of 
 
 This observer exists only in the DSH plugin; the proxy, hooks and log recovery do not need it.
 
+### 10. Fold-aware mode (opt-in): move on the turn billion-context folds
+
+Every new tombstone costs one extra cache re-pay, starting at that point in history. billion-context pays the same tax, but in small steps: its fold is triggered by the growth of **new** tokens since the previous fold (a flat 50,000-token step plus a total-size gate of about 22,500), so its re-pay is amortised and the usage curve stays smooth.
+
+Fold-aware mode rides that window instead of guessing. Before rewriting a request, the proxy asks the local billion-context for the live session's `foldCount`; each turn it counts the request's token size and compares it with the size at the previous fold. New tombstones are allowed only when the growth is large enough that the fold is about to happen in this very request; on every other turn not one byte is touched. Tombstones that are already in the ledger keep being re-applied every turn — stepping them back to raw text would break the cache yourself.
+
+- It is a prediction, not a command: firing early just means nothing moves this turn (retry next turn); firing late waits one turn. Both miss the window, neither adds a seam.
+- Off by default: `ctm proxy --fold-aware`. Without a chained billion-context upstream it simply does nothing.
+- Knobs: `CTM_FOLD_GROWTH_TOKENS` (default 40000), `CTM_FOLD_MIN_TOKENS` (22500), `CTM_FOLD_FLEX` (1.25). The defaults were fitted by replaying 1,870 real request bodies from this machine: about 0.95 moves per turn, 21.7k tokens moved on average, 319k worst case.
+- Log: `fold-aware: riding this turn's fold (grown ... tok of ... tok)`.
+
 ## Seven cases
 
 **Separate the three layers first — mixing them up is the usual confusion.**

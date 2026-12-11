@@ -190,6 +190,22 @@ async function main(argv) {
     const chained = /^http:\/\/(127\.0\.0\.1|localhost):(\d+)\/bili\//.exec(upstream)
     if (chained && !flags.includes('--no-chain')) chain = { host: chained[1], port: Number(chained[2]), prefix: '/bili/' }
 
+    // 折叠感知：只在 bili 会折叠的那一轮上新墓碑（要 --fold-aware 才开）
+    let foldAware = null
+    if (flags.includes('--fold-aware')) {
+      const fb = /^http:\/\/(127\.0\.0\.1|localhost):(\d+)\/bili\//.exec(upstream)
+      foldAware = {
+        enabled: true,
+        biliOrigin: fb ? `http://${fb[1]}:${fb[2]}` : null,
+        growthTokens: Number(process.env.CTM_FOLD_GROWTH_TOKENS || 40000),
+        minMassTokens: Number(process.env.CTM_FOLD_MIN_TOKENS || 22500),
+        flex: Number(process.env.CTM_FOLD_FLEX || 1.25),
+      }
+      console.log(foldAware.biliOrigin
+        ? `折叠感知已开：读 ${foldAware.biliOrigin}/__bili/sessions 判断这一轮它会不会折叠，只在那一轮新增墓碑`
+        : '折叠感知已开，但上游不是 bili 串联形态：等于不开')
+    }
+
     const caDir = path.join(stateHome(), 'ca')
     let mitm = null
     const mitmOn = !flags.includes('--no-mitm')
@@ -230,7 +246,7 @@ async function main(argv) {
 
     let server
     try {
-      server = await startProxy({ port, upstream, store, opts, log: makeLog(flags), mitm })
+      server = await startProxy({ port, upstream, store, opts, log: makeLog(flags), mitm, foldAware })
     } catch (err) {
       if (err?.code === 'EADDRINUSE') {
         console.error(`端口 ${port} 已被占用——一个端口只能有一个进程监听。`)
