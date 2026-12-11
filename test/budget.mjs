@@ -30,5 +30,6 @@ assert.equal(p.keepBytes, 282696)
 assert.equal(p.windowTokens, 1048576)
 assert.equal(p.total, 8420)
 assert.equal(p.movable, 8000) // 前两条各 4000 都够格；后两条在 recent 里，不参与
+assert.equal(p.gainable, 0) // 4000 字符付不起 4000+尾巴底 的断点，净赚门槛下一条都不划算
 
-console.log('PASS 预算 6/6：窗口换算 / 上下夹逼 / 无窗口兜底 / 显式覆盖 / pendingChars')
+console.log('PASS 预算 7/7：窗口换算 / 上下夹逼 / 无窗口兜底 / 显式覆盖 / pendingChars')
