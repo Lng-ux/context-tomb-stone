@@ -1,6 +1,6 @@
 {
   "name": "context-tomb-stone",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "private": false,
   "type": "module",
   "description": "人造元记忆：把大块工具结果搬出上下文窗口，原地留墓碑，原文进本地账本可原样取回。支持插件/钩子/前缀/启动器/MITM/日志兜底多种接入，可与 billion-context 联动",

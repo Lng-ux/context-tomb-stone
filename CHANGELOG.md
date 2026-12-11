@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4（2026-12-11）
+
+- 会话层折叠感知的提示更准：第一次看到会话时不再回「没有需要搬的（门槛 0）」，而是说清楚「刚立基准，从现在起再涨够 N tok 就搬」；被闸拦下时直接显示原因（要强搬传 `force: true`），不再套一层「没有需要搬的」。
+- `lib/foldgate.mjs` 的判折结果在首见时也带回 `needed`；`test/foldgate-session.mjs` 同步校准。
+
 ## 0.4.3（2026-12-11）
 
 - 新增**会话层折叠感知**（DSH 插件里的 `ctm_compact`）：搬之前先问本地 billion-context 的 `/__bili/sessions`，只有自上次折叠涨够 `CTM_FOLD_GROWTH_TOKENS`（默认 45000）才允许新增墓碑，让断点搭它那一轮的重付；已经搬过的块每轮照旧替换，不会退回原文。bili 不在就放行；要强搬传 `force: true`，要关掉设 `CTM_FOLD_AWARE=0`。
