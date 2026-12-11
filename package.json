@@ -1,6 +1,6 @@
 {
   "name": "context-tomb-stone",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": false,
   "type": "module",
   "description": "人造元记忆：把大块工具结果搬出上下文窗口，原地留墓碑，原文进本地账本可原样取回。支持插件/钩子/前缀/启动器/MITM/日志兜底多种接入，可与 billion-context 联动",
@@ -41,7 +41,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node test/mitm-hosts.mjs && node test/fallthrough.mjs && node test/combined.mjs && node test/smoke.mjs && node test/budget.mjs && node test/idempotent.mjs && node test/rewrite.mjs && node test/e2e.mjs && node test/paths.mjs && node test/logs.mjs && node test/retention.mjs && node tools/ctm-hook-test.mjs && node tools/ctm-prefix-test.mjs && node tools/ctm-concurrency-test.mjs && node tools/ctm-repair-test.mjs && node test/remind.mjs && node test/batch.mjs && node test/foldaware.mjs && node test/foldgate.mjs"
+    "test": "node test/mitm-hosts.mjs && node test/fallthrough.mjs && node test/combined.mjs && node test/smoke.mjs && node test/budget.mjs && node test/idempotent.mjs && node test/rewrite.mjs && node test/e2e.mjs && node test/paths.mjs && node test/logs.mjs && node test/retention.mjs && node tools/ctm-hook-test.mjs && node tools/ctm-prefix-test.mjs && node tools/ctm-concurrency-test.mjs && node tools/ctm-repair-test.mjs && node test/remind.mjs && node test/batch.mjs && node test/foldaware.mjs && node test/foldgate.mjs && node test/foldgate-session.mjs"
   },
   "engines": {
     "node": ">=22.16.0",

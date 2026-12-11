@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3（2026-12-11）
+
+- 新增**会话层折叠感知**（DSH 插件里的 `ctm_compact`）：搬之前先问本地 billion-context 的 `/__bili/sessions`，只有自上次折叠涨够 `CTM_FOLD_GROWTH_TOKENS`（默认 45000）才允许新增墓碑，让断点搭它那一轮的重付；已经搬过的块每轮照旧替换，不会退回原文。bili 不在就放行；要强搬传 `force: true`，要关掉设 `CTM_FOLD_AWARE=0`。
+- 测试：`test/foldgate.mjs` 11 条（首见立基准、真折前移基准、门槛、可压质量闸、无 foldCount 不推断）。
+
 ## 0.4.2（2026-12-11）
 
 - 新增**折叠感知**（`ctm proxy --fold-aware`，默认关）：只在 billion-context 即将折叠的那一轮新增墓碑，
