@@ -113,7 +113,9 @@ The budget is per session, not per block:
 keep = clamp(window * 8%, 8 KB, 512 KB)      # fixed 256 KB when the window is unknown
 ```
 
-- Oldest blocks go first, until the remaining tool-result volume fits the budget;
+- Moves are **batched**: one call moves at most 64 KB (`maxMoveBytes` / `CTM_MOVE_BYTES`); repeat calls walk through the backlog, so each request only re-pays a short tail instead of the whole prefix;
+- within a batch, blocks are picked by **savings per byte of prefix break** (big blocks near the tail first), not simply oldest-first;
+- explicit `keepBytes` means "move what the budget says" and lifts the 64 KB cap;
 - the **last 6 tool results never move** — they are what the model is using;
 - single blocks **under 512 bytes stay** (a tombstone would be bigger than the block);
 - obvious progress bars, empty results and one-off runs (`ok`, `done`, pure progress lines) count as garbage and never consume budget.
@@ -496,7 +498,7 @@ Four tools are registered inside DSH, but **only one touches the session**. The 
 
 | Tool | What it does |
 | :-- | :-- |
-| `ctm_compact` | Session-layer move: the oldest and largest tool results in this session become tombstones, originals go to the ledger; `minChars` (bytes) / `preserveRecent` (results) are tunable, and omitting `keepBytes` (bytes) derives it from the window (8%, clamped to 8 KB-512 KB). **No network, no certificate, no `baseURL`** |
+| `ctm_compact` | Session-layer move: tool results in this session become tombstones, originals go to the ledger. One call moves at most 64 KB (`maxMoveBytes`), so cache re-pays a short tail per call; `minChars` (bytes) / `preserveRecent` (results) are tunable, and omitting `keepBytes` (bytes) derives it from the window (8%, clamped to 8 KB-512 KB). **No network, no certificate, no `baseURL`** |
 
 **Proxy remote control (starts or stops the process outside the session)**
 
