@@ -30,8 +30,8 @@ for (let i = 0; i < 20; i++) results.push({ index: i, bytes: i === 3 ? 200000 : 
 // 3. 同样大小时靠后优先（断前缀更便宜）
 {
   const even = []
-  for (let i = 0; i < 20; i++) even.push({ index: i, bytes: 4000, garbage: false })
-  const p = planSelection(even, { windowBytes: 0, keepBytes: undefined })
+  for (let i = 0; i < 20; i++) even.push({ index: i, bytes: 20000, garbage: false })
+  const p = planSelection(even, { windowBytes: 0, keepBytes: 300000 })
   ok(p.chosen[0].index === 13, '同样大小时先搬最靠后的一条')
 }
 

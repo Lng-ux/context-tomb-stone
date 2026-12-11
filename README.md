@@ -116,6 +116,7 @@ keep = clamp(window * 8%, 8 KB, 512 KB)      # fixed 256 KB when the window is u
 - Moves are **batched**: one call moves at most 64 KB (`maxMoveBytes` / `CTM_MOVE_BYTES`); repeat calls walk through the backlog, so each request only re-pays a short tail instead of the whole prefix;
 - within a batch, blocks are picked by **savings per byte of prefix break** (big blocks near the tail first), not simply oldest-first;
 - explicit `keepBytes` means "move what the budget says" and lifts the 64 KB cap;
+- a block only moves if its savings can pay for the prefix break it causes (`minNetGain`, default 1.0: move a block only when it is at least as large as everything behind it); blocks deep in the history are left alone — moving them would cost more cache than it saves.
 - the **last 6 tool results never move** — they are what the model is using;
 - single blocks **under 512 bytes stay** (a tombstone would be bigger than the block);
 - obvious progress bars, empty results and one-off runs (`ok`, `done`, pure progress lines) count as garbage and never consume budget.
