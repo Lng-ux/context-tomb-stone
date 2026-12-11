@@ -364,7 +364,9 @@ async function main(argv) {
     const id = Number(pos[0])
     const row = db.prepare('SELECT * FROM ledger WHERE id = ?').get(id)
     if (!row) throw new Error(`没有 #${id}`)
-    const head = Number(arg(flags, '--head', 4000))
+    const headArg = arg(flags, '--head', 4000)
+    const head = String(headArg).toLowerCase() === 'all' ? Infinity : Number(headArg)
+    if (!Number.isFinite(head) && head !== Infinity) throw new Error(`--head 不是合法数字：${headArg}（要全文写 --head all）`)
     console.log(`#${row.id}  ${new Date(Number(row.at)).toLocaleString()}  ${row.tool}`)
     console.log(`会话 ${row.session_id}  turn ${row.turn} step ${row.step}  call ${row.call_id}`)
     console.log(`墓碑 ${row.tombstone}`)
@@ -405,6 +407,15 @@ async function main(argv) {
       keepDays: Number(arg(flags, '--keep-days', 30)),
       pinFactor: Number(arg(flags, '--pin-factor', 3)),
       vacuum: flags.includes('--vacuum'),
+    }
+    for (const [name, value] of Object.entries({ fullDays: opts.fullDays, keepDays: opts.keepDays, pinFactor: opts.pinFactor })) {
+      if (!Number.isFinite(value) || value < 0) throw new Error(`--${name.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase())} 不是合法数字：${value}`)
+    }
+    if (flags.includes('--dry-run')) {
+      const n = db.prepare('SELECT COUNT(*) AS n FROM blobs').get().n
+      const size = db.prepare('SELECT COALESCE(SUM(raw_size),0) AS n FROM blobs').get().n
+      console.log(`只预览：账本里现在 ${n} 块原文（${(size / 1048576).toFixed(2)} MB），按今天的参数清掉的是到期且最近没读过的部分。真要清就加 --yes 重跑一次。`)
+      return
     }
     const out = pruneExpired({ store, ...opts })
     console.log(

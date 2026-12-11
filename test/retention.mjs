@@ -41,18 +41,20 @@ const hOldNoRead = add('old-no-read', 10, null)
 const hPinned = add('pinned', 40, 35)
 const hOld = add('old', 40, null)
 
+const hReadYesterday = add('read-yesterday', 100, 1) // 内容很老，但昨天刚 show 过
 const before = db.prepare('SELECT COUNT(*) AS n FROM blobs').get().n
 const out = pruneExpired({ store, vacuum: false })
 const after = db.prepare('SELECT COUNT(*) AS n FROM blobs').get().n
 
-ok(before === 5, `应有 5 块原文，实际 ${before}`)
-ok(out.kept === 3, `应保留 3 块，实际 ${out.kept}`)
+ok(before === 6, `应有 6 块原文，实际 ${before}`)
+ok(out.kept === 4, `应保留 4 块，实际 ${out.kept}`)
 ok(out.pruned === 2, `应清理 2 块，实际 ${out.pruned}`)
-ok(after === 3, `清理后应剩 3 块，实际 ${after}`)
+ok(db.prepare('SELECT 1 FROM blobs WHERE hash = ?').get(hReadYesterday) != null, '昨天读过的老块不该被清')
+ok(after === 4, `清理后应剩 4 块，实际 ${after}`)
 ok(!isPruned(store, hFresh) && !isPruned(store, hRead7) && !isPruned(store, hPinned), '查过 / 新鲜的应保留')
 ok(isPruned(store, hOldNoRead) && isPruned(store, hOld), '没查过的该被清')
 ok(db.prepare("SELECT state FROM ledger WHERE blob_hash = ?").get(hOld).state === 'pruned', '被清的应标 pruned')
-ok(db.prepare('SELECT COUNT(*) AS n FROM ledger').get().n === 5, '账本行和墓碑不许删')
+ok(db.prepare('SELECT COUNT(*) AS n FROM ledger').get().n === 6, '账本行和墓碑不许删')
 
 // 3. 被清的那条，show 时走「只证明档」；再 prune 不改动
 const again = pruneExpired({ store })

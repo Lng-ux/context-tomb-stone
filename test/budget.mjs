@@ -32,4 +32,8 @@ assert.equal(p.total, 8420)
 assert.equal(p.movable, 8000) // 前两条各 4000 都够格；后两条在 recent 里，不参与
 assert.equal(p.gainable, 0) // 4000 字符付不起 4000+尾巴底 的断点，净赚门槛下一条都不划算
 
-console.log('PASS 预算 7/7：窗口换算 / 上下夹逼 / 无窗口兜底 / 显式覆盖 / pendingChars')
+// 合并过 DEFAULTS 的 conf 不能把「窗口×8%」压成固定 256KB（内部只认显式给的 keepBytes）
+import { DEFAULTS } from '../lib/session-tomb.mjs'
+assert.equal(pendingChars(sessionOf([ctx(1048576)]), { ...DEFAULTS }).keepBytes, 282696)
+
+console.log('PASS 预算 8/8：窗口换算 / 上下夹逼 / 无窗口兜底 / 显式覆盖 / DEFAULTS 合并 / pendingChars')
