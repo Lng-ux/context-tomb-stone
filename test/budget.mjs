@@ -30,7 +30,7 @@ assert.equal(p.keepBytes, 282696)
 assert.equal(p.windowTokens, 1048576)
 assert.equal(p.total, 8420)
 assert.equal(p.movable, 8000) // 前两条各 4000 都够格；后两条在 recent 里，不参与
-assert.equal(p.gainable, 0) // 4000 字符付不起 4000+尾巴底 的断点，净赚门槛下一条都不划算
+assert.equal(p.gainable, 4000) // 第一条后面还压着 4420 字，不划算；第二条后面只剩 420 字，够格
 
 // 合并过 DEFAULTS 的 conf 不能把「窗口×8%」压成固定 256KB（内部只认显式给的 keepBytes）
 import { DEFAULTS } from '../lib/session-tomb.mjs'

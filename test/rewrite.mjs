@@ -68,7 +68,7 @@ const small = {
   messages: [{ role: 'tool', tool_call_id: 'c1', content: 'ok' }],
 }
 const smallPlan = planRequestBody(small, { minBlockBytes: 512, keepBytes: 4096, preserveRecent: 0 })
-ok(smallPlan.plan.chosen.length === 1, '小垃圾仍应被挑中（garbage 无视门槛）')
+ok(smallPlan.plan.chosen.length === 0, '小垃圾不再有特例：小于门槛不搬')
 
 const tiny = { messages: [{ role: 'tool', tool_call_id: 'c1', content: 'two hundred bytes'.repeat(20) }] }
 const tinyPlan = planRequestBody(tiny, { minBlockBytes: 512, keepBytes: 4096, preserveRecent: 0 })

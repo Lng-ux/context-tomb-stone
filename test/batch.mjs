@@ -1,5 +1,5 @@
-// 分批搬运的单测：一次只搬一段、先搬「省得多、断得少」的、显式 keepBytes 才算要搬完。
-import { planSelection, DEFAULTS } from '../lib/select.mjs'
+// 效率序 + 净赚门槛（断点之后所有要重付的都算）+ 一次补齐 need 就停
+import { planSelection } from '../lib/select.mjs'
 
 let pass = 0
 const ok = (cond, label) => {
@@ -8,45 +8,70 @@ const ok = (cond, label) => {
   console.log('ok   ' + label)
 }
 
-// 20 条工具结果：第 3 条巨大（旧），其余 4KB（新）
-const results = []
-for (let i = 0; i < 20; i++) results.push({ index: i, bytes: i === 3 ? 200000 : 4000, garbage: false })
-
-// 1. 默认不设 keepBytes：单次搬运被 maxMoveBytes 限制（超一条最大块除外）
+// 1. 效率序：先挑「省得多、断点靠后」的块，够 need 就停，不受 64KB 上限
 {
-  const p = planSelection(results, { windowBytes: 0 })
-  const biggest = Math.max(...results.map((r) => r.bytes))
-  ok(p.saved <= DEFAULTS.maxMoveBytes + biggest, '一次搬的量不超过上限 + 最大块')
-  ok(p.saved > 0, '默认也会搬')
-  ok(!p.chosen.some((r) => r.index >= 14), '最近 6 条不动')
+  const sizes = [640000, 320000, 160000, 80000, 40000, 20000, 10000, 5000]
+  const results = sizes.map((bytes, index) => ({ index, bytes, garbage: false }))
+  for (let i = 0; i < 2; i++) results.push({ index: 8 + i, bytes: 4000, garbage: false })
+  const p = planSelection(results, { windowBytes: 0, preserveRecent: 2 })
+  ok(p.chosen.length === 3, `够 need 就停，挑 3 块，实际 ${p.chosen.length}`)
+  ok(p.saved === 1120000, `省下 1120000，实际 ${p.saved}`)
+  ok(p.saved > 65536, '超过旧 64KB 上限：一次搬完')
+  ok(!p.capped, '够格的全搬完，落进预算 → 不 capped')
 }
 
-// 2. 省得多优先：旧巨大块的比值最高，先被选中
+// 2. 净赚门槛还在，而且断点之后所有内容都算（含保留区）
 {
-  const p = planSelection(results, { windowBytes: 0 })
-  ok(p.chosen[0].index === 3, '巨大块先搬')
+  const results = []
+  for (let i = 0; i < 10; i++) results.push({ index: i, bytes: 8000, garbage: false })
+  const p = planSelection(results, { windowBytes: 100000, preserveRecent: 2 })
+  ok(p.chosen.length === 0, `整组省下的抵不上断点之后所有内容 → 不搬，实际 ${p.chosen.length}`)
+  ok(p.capped, '搬完仍超预算 → capped')
 }
 
-// 3. 同样大小时靠后优先（断前缀更便宜）
+// 3. 预算内不动
 {
-  const even = []
-  for (let i = 0; i < 20; i++) even.push({ index: i, bytes: 20000, garbage: false })
-  const p = planSelection(even, { windowBytes: 0, keepBytes: 300000 })
-  ok(p.chosen[0].index === 13, '同样大小时先搬最靠后的一条')
+  const results = []
+  for (let i = 0; i < 20; i++) results.push({ index: i, bytes: 4000, garbage: false })
+  const p = planSelection(results, { keepBytes: 10_000_000, windowBytes: 0 })
+  ok(p.chosen.length === 0, '总量在预算内时不搬')
 }
 
-// 4. 显式 keepBytes = 强制搬完，不设上限
-{
-  const p = planSelection(results, { keepBytes: 1024, windowBytes: 0 })
-  ok(!p.capped, '显式 keepBytes 时不被上限卡住')
-}
-
-// 5. 垃圾永远进选择
+// 4. 垃圾没有特例：净赚不够就一块不搬
 {
   const g = []
   for (let i = 0; i < 8; i++) g.push({ index: i, bytes: 3000, garbage: i === 1 })
-  const p = planSelection(g, { keepBytes: 1, maxMoveBytes: 1, windowBytes: 0 })
-  ok(p.chosen.some((r) => r.index === 1), '垃圾条目始终进选择')
+  const p = planSelection(g, { windowBytes: 100000 })
+  ok(p.chosen.length === 0, `垃圾不再无条件进选择，实际 ${p.chosen.length}`)
+}
+
+// 5. 显式 keepBytes 不受净赚门槛约束
+{
+  const results = []
+  for (let i = 0; i < 10; i++) results.push({ index: i, bytes: 8000, garbage: false })
+  const p = planSelection(results, { keepBytes: 1024, windowBytes: 0, preserveRecent: 2 })
+  ok(p.chosen.length === 8, `显式 keepBytes 时够格的 8 条全搬，实际 ${p.chosen.length}`)
+}
+
+// 6. 最近几条太大、搬完仍超预算 → capped
+{
+  const r = []
+  for (let i = 0; i < 10; i++) r.push({ index: i, bytes: 5000, garbage: false })
+  const p = planSelection(r, { windowBytes: 10000, preserveRecent: 6, minBlockBytes: 512 })
+  ok(p.chosen.length === 0, `整组不够本 → 不搬，实际 ${p.chosen.length}`)
+  ok(p.capped, '最近 6 条太大时搬完仍超预算，capped=true')
+}
+
+// 7. after 由调用方按真实请求给（别的消息 + 保留区都算），优先于「后面的工具结果之和」
+{
+  const r = [
+    { index: 0, bytes: 10000, garbage: false, after: 40000 },
+    { index: 1, bytes: 10000, garbage: false, after: 30000 },
+    { index: 2, bytes: 10000, garbage: false, after: 20000 },
+  ]
+  const p = planSelection(r, { windowBytes: 100000, preserveRecent: 0 })
+  ok(p.chosen.length === 0, `真实 after 把别的消息也算进去 → 整组不够本，实际 ${p.chosen.length}`)
+  ok(p.saved === 0, `一块也不搬，实际 ${p.saved}`)
 }
 
 console.log('\n全部通过（' + pass + ' 条）')

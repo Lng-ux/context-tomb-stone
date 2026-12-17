@@ -46,14 +46,13 @@ const plan = planSelection(results, opts)
 ok(plan.preserved === 1, `最近 1 条应保留，实际 ${plan.preserved}`)
 ok(!plan.chosen.some((r) => r.index === 4), '最新那条不该被挑')
 ok(plan.chosen.some((r) => r.index === 3), `重复块也应被挑，实际 ${JSON.stringify(plan.chosen.map((r) => r.index))}`)
-ok(plan.chosen.some((r) => r.index === 1), '垃圾应优先被挑')
+ok(!plan.chosen.some((r) => r.index === 1), '小垃圾没有特例，不该被挑')
 
 const ledger = writeLedger({ store, sessionId: 'smoke', workspace: '--smoke--', plan })
 const { db, hasFts } = store
 
 ok(hasFts, 'FTS5 应可用')
-ok(ledger.moved === 3, `moved 应为 3（垃圾不记账），实际 ${ledger.moved}`)
-ok(ledger.garbage === 1, `垃圾应为 1，实际 ${ledger.garbage}`)
+ok(ledger.moved === 3, `moved 应为 3，实际 ${ledger.moved}`)
 ok(ledger.duplicateBytes > 0, '重复块应记 duplicateBytes')
 ok(ledger.tombstones.length === 3, '墓碑应 3 条')
 

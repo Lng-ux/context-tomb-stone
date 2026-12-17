@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0（2026-12-17）
+
+墓碑闸和提醒都改到「搭 bili 折叠便车」：
+
+- **墓碑闸改成搭便车**：不再猜「快折了」（原来默认涨 16000 token 就搬，要么在新区白断一次缓存、要么 bili 一折基准重置就永远轮不到）。会话层直接看 bili 报的 `foldCount`，**每次折叠（foldCount 涨 1）刷新一次搬运机会**：折叠把老历史压成摘要、前缀已经重付过一次，墓碑趁这个窗口换掉工具结果，不再自己另开一道断点；机会不要求同一轮用掉，没搬就一直留着，下次折叠再刷新。提醒只问路（`peek`，不记账），真开口了才记下 `nudgedFold`；真搬（`consume=true`）记 `movedFold`，各记各的，互不偷额度。bili 不在或报不了状态时闸独立放行——ctm_compact 自足，折叠只是便车。装插件时若 bili 已折过几次，第一眼只立基准、不把旧折叠当机会；foldCount 倒退（bili 重启）重新立基准。
+- **提醒阈值**：`CTM_REMIND_GROWTH_BYTES` 默认 131072 → **60000**（≈17.8k token），固定步长、不随窗口漂。
+- **提醒与墓碑闸对齐**：新增共享 `lib/bili-state.mjs`——提醒和 `ctm_compact` 现在看同一份 bili 会话状态、同一个墓碑闸。提醒只问路（`peek`）不推进 `nudgedFold`，真开口了再由 `foldNudge` 记账；真搬（`consume=true`）记 `movedFold`，互不偷额度；早一版曾让提醒在 gate 副本上问，结果基准永不写入、每次都判 `first`，提醒永远不 fire——已改回共享同一份闸。闸没放行且没到强制通道时不再提醒，免得喊了也被 `ctm_compact` 拦下来。已真搬过的那次折叠不再喊「可以搬」。修掉 `pickSession` 认 `lastSeenAt` 的 bug（bili 真实字段是 ISO 字符串的 `lastSeen`），按 id 挑不到时按最近活跃挑。
+- **窗口兜底**：DSH 会话事件里拿不到 `contextWindow` 时，用 bili 报的 `contextWindow` 补上（`window=0` 让强制通道彻底失效的问题）；再补一条绝对量兜底——窗口未知且可搬 ≥8MB 也强制提醒。
+- **效率序 + 一次搬完（净赚门槛保留）**：按效率序（省得多、断点靠后的先搬）挑块，够预算缺口就停；去掉 64 KB 上限（`maxMoveBytes`）——同一个断点重算一次前缀，分批只会多断几次；**净赚门槛 `minNetGain` 原样保留**，而且断点之后所有要重付的都算进去（保留区、别的消息、后面的工具结果，不再用 4 KB 尾巴底估）：整组省下的抵不上断点之后那一段就不搬，搬了反而亏（显式 `keepBytes` 时不受这条约束）。最近 6 条、512 字节以下的不动，`capped` 只在预算仍超时出现。提醒的可搬量照旧看 `pendingChars().gainable`（净赚可搬）。
+- **提醒文案改口**：去掉「不需要就忽略这行」，改成明确的「现在就调 ctm_compact」；「还在用的结果先跳过，别的照搬」——原来写成「确认不需要才跳过」，意思反了（不需要才该搬）。
+- **强制通道文案说真话**：强制提醒能越闸喊，但真搬默认仍要等折叠闸放行。现在只有「强制提醒 + 闸没放行」时才在文案里写清要传 `force: true`（会多断一次缓存）；闸放行时照常说 `ctm_compact`，不怂恿白搬。
+- **复核修复**：`pickFor` 空数组不再崩；bili 状态拿不到时的负缓存生效（原来失败后每步仍 2×1.5s 超时）；提醒的闸问路不再每步推进 `nudgedFold`（`peek`，真开口才记账）；proxy 的 `biliState` 负缓存生效；`decide` 跨轮判同轮改用 `turn`（拿不到才退回 `step`）；`gates` Map 超过 64 个会话淘汰最旧；host.js 注释与实现对齐。
+- **垃圾块不再有特例**：换掉垃圾块同样会断缓存、要重付前缀，所以它和别的块走同一套——效率序、预算、净赚门槛、折叠闸一视同仁；挑中后一样换墓碑、进账本，之后按账本保留期（7 天全留 / 7–30 天查过的留 / 30 天后删，查过的按 3 倍留）滚动清理。`planSelection` 去掉 garbage 预填与 `|| r.garbage` 豁免，`applyTombstones` 去掉垃圾分支，`writeLedger` 不再只计数不写账本。
+- **墓碑闸真搬了才记账**：`foldGate` 只问路（`peek`），`execute` 在真的搬动（`moved > 0`）之后才 `commit` 记下这次折叠；提醒喊了但总量还在预算内、一条没搬时，这次折叠不再白丢。
+- **ctm_compact 输出校验修好**：`OUTPUT` schema 补上 `capped`——0.2.x 起 `execute` 的返回里就带着它，schema 却没声明，宿主按 `additionalProperties: false` 校验，真搬了一次就报 `invalid output`（12-17 14:31 真撞到，墓碑已搬走但工具调用显示失败）。新增 `test/tool-output.mjs`（13 条）守住返回键与 schema 对齐。
+- **bili 状态取数放宽**：`/__bili/sessions` 冷读实测 2s 级（893 条、1.27MB，热读约 0.2s），原来 1.5s 超时会把「bili 在、只是慢」误判成 bili 不在，闸就放行、提醒提前喊（12-17 03:42 真碰到 `gate=bili-off`）。超时改 4s（`CTM_BILI_TIMEOUT_MS`），超时计时覆盖到响应体读完；失败时沿用 30s 内的上一份好数据兜底（`CTM_BILI_STALE_MS`），真离线 30s 后才算 off。代理侧 `lib/proxy.mjs` 的 biliState 也改走这份共享取数（原来自己写死 1.2s 超时），两处同一口径。
+- 测试：`test/foldgate-session.mjs` 21 条（首见立基准、foldCount+1 放行、提醒不偷额度、peek 不记账、commit 才记、bili 重启重立基准、无 bili 独立放行）；`test/remind.mjs` 加闸拦截、强制越闸、可搬=0 不喊等回归（含 peek 3 条、turn 2 条）；`test/batch.mjs` 改「一次搬完 + 净赚门槛」口径 11 条；`test/budget.mjs` 保留 gainable 断言；新增 `test/tool-output.mjs` 13 条（返回键 ↔ schema）。`npm test` 22 个脚本全过。
+
 ## 0.4.5（2026-12-11）
 
 全面审计后的 22 处修复，最高优先级三条：

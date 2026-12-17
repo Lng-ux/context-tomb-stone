@@ -2,7 +2,7 @@
 // growth 50000 / minMass 22500 / flex 1.5 时平均每 1.36 轮搬一次、单轮最多 709k tok；
 // 收到 40000 / 22500 / 1.25 后是 0.95 轮一次、平均 21.7k tok、最多 319k tok。
 // 判早了只是这一轮不搬，下一轮再来；判晚了等下一轮。误差方向安全。
-import { observeAndPredict, makeState, tokensOf, DEFAULTS } from '../lib/foldaware.mjs'
+import { observeAndPredict, makeState, tokensOf, pickSession, DEFAULTS } from '../lib/foldaware.mjs'
 
 let pass = 0
 const ok = (cond, label) => {
@@ -83,6 +83,19 @@ const TOK = DEFAULTS.bytesPerToken
   observeAndPredict(s, { bytes: 2 * MB, foldCount: null })
   const p = observeAndPredict(s, { bytes: 3 * MB, foldCount: null })
   ok(p.fire, '拿不到 foldCount 时仍按增量判定')
+}
+
+// 10. 会话挑选：精确命中 > 唯一 live > 放弃（绝不串会话）
+{
+  const list = [
+    { id: 'a', live: true, foldCount: 3 },
+    { id: 'b', live: true, foldCount: 9 },
+    { id: 'c', live: false, foldCount: 1 },
+  ]
+  ok(pickSession(list, 'b')?.id === 'b', '多个 live 时按 id 精确挑，不串会话')
+  ok(pickSession([list[1]], 'whatever')?.id === 'b', '只有一个 live 时才允许兜底')
+  ok(pickSession(list, 'unknown') === null, '多个 live 又没精确命中就放弃')
+  ok(pickSession(list, 'c')?.id === 'c', '显式点名非 live 会话也认（可能是刚结束的）')
 }
 
 console.log(`\n全部通过（${pass} 条）`)
