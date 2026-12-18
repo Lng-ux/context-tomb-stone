@@ -254,7 +254,7 @@ When it does speak, it appends a single `<system-reminder>` line to the tail of 
 
 This observer exists only in the DSH plugin; the proxy, hooks and log recovery do not need it.
 
-### 10. Fold-aware mode (opt-in): move on the turn billion-context folds
+### 10. Fold-aware mode (DSH plugin layer on by default; proxy opt-in): move on the turn billion-context folds
 
 Every new tombstone costs one extra cache re-pay, starting at that point in history. billion-context pays the same tax, but in small steps: its fold is triggered by the growth of **new** tokens since the previous fold (a flat 50,000-token step plus a total-size gate of about 22,500), so its re-pay is amortised and the usage curve stays smooth.
 
