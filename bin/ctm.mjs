@@ -135,10 +135,11 @@ async function main(argv) {
   if (cmd === 'run') {
     const { runWrapped } = await import('../lib/launcher.mjs')
     const opts = {
-      keepBytes: Number(arg(rest, '--keep-bytes', 262144)),
       minBlockBytes: Number(arg(rest, '--min-block', 512)),
       preserveRecent: Number(arg(rest, '--preserve-recent', 6)),
     }
+    // 只有用户真写了 --keep-bytes 才算「显式预算」（会豁免净赚门槛）；默认值交给 DEFAULTS
+    if (rest.includes('--keep-bytes')) opts.keepBytes = Number(arg(rest, '--keep-bytes'))
     process.exitCode = await runWrapped(rest, { opts, log: console.log })
     return
   }
@@ -170,10 +171,10 @@ async function main(argv) {
   if (cmd === 'proxy') {
     const port = Number(arg(flags, '--port', 18789))
     const opts = {
-      keepBytes: Number(arg(flags, '--keep-bytes', 262144)),
       minBlockBytes: Number(arg(flags, '--min-block', 512)),
       preserveRecent: Number(arg(flags, '--preserve-recent', 6)),
     }
+    if (flags.includes('--keep-bytes')) opts.keepBytes = Number(arg(flags, '--keep-bytes'))
 
     const biliPort = Number(arg(flags, '--bili-port', 18787))
     let upstream = arg(flags, '--upstream', null)

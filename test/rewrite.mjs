@@ -74,6 +74,17 @@ const tiny = { messages: [{ role: 'tool', tool_call_id: 'c1', content: 'two hund
 const tinyPlan = planRequestBody(tiny, { minBlockBytes: 512, keepBytes: 4096, preserveRecent: 0 })
 ok(tinyPlan.plan.chosen.length === 0, '小于门槛且不是垃圾，不搬')
 
+// 断点代价只算块后面的：块前面的 system/user 不算（否则净赚门槛会把好块误杀）
+const heavySystem = {
+  messages: [
+    { role: 'system', content: 's'.repeat(100000) },
+    { role: 'tool', tool_call_id: 'c1', name: 'bash', content: 'x'.repeat(20000) },
+    { role: 'assistant', content: 'ok' },
+  ],
+}
+const heavyPlan = planRequestBody(heavySystem, { windowBytes: 100000, preserveRecent: 0 })
+ok(heavyPlan.plan.chosen.length === 1, `断点代价只算后缀：大 system 不该让净赚门槛误杀，实际 ${heavyPlan.plan.chosen.length}`)
+
 if (fails.length) {
   console.error('FAIL\n- ' + fails.join('\n- '))
   process.exit(1)
