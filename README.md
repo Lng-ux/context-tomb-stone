@@ -115,7 +115,7 @@ keep = clamp(window * 8%, 8 KB, 512 KB)      # fixed 256 KB when the window is u
 ```
 
 - Moves are picked in **efficiency order** (most bytes saved per byte behind it first) and are **one-shot**: a single call takes blocks outside the budget until the gap is covered - the 64 KB cap (`maxMoveBytes`) is gone, so one call clears the backlog instead of paying the prefix break several times;
-- the **net-gain gate stays** (`minNetGain`, default 1.0): the set only moves if what it saves is at least everything after the break point (preserved tail and other messages included); explicit `keepBytes` lifts this gate;
+- the **payback gate** (`paybackTurns`, default 2): the set only moves if what it saves × (1 + paybackTurns) covers everything re-read after the break point (preserved tail and other messages included); explicit `keepBytes` lifts this gate;
 - the **last 6 tool results never move** — they are what the model is using;
 - single blocks **under 512 bytes stay** (a tombstone would be bigger than the block);
 - obvious progress bars, empty results and one-off runs (`ok`, `done`, pure progress lines) are ordinary blocks too: **no special case** — replacing them breaks the cache just the same, so they follow the same efficiency order, budget and net-gain gate; once picked they become tombstones in the ledger and are cleaned up later by the ledger's retention rules.
@@ -239,7 +239,7 @@ The DSH plugin adds one `agent/pre-step` observer. Each step it measures how man
 
 1. **growth**: at least 60 KB (about 17.8k tokens) of new tool output has accumulated since the previous nudge - a fixed step, independent of window size, deliberately below billion-context's own fold floor so the nudge arrives before it folds;
 2. **cooldown**: at least 20 model steps **and** 10 minutes have passed since the previous nudge (counted per session);
-3. **something left to move**: net-gainable bytes are above zero (the same `minNetGain` filter the mover uses - movable-but-unprofitable blocks do not count);
+3. **something left to move**: the same picker the mover uses yields a positive set (efficiency order, need met, payback within `paybackTurns`);
 4. **fold gate**: billion-context must be ready for a move — the reminder shares the exact gate with `ctm_compact` and only peeks (it does not spend the chance); it records the fold only when it actually speaks. A near-limit session can bypass this gate.
 
 One override: when tool output already fills **60% or more** of the context window and at least 64 KB is net-gainable, it speaks even if the growth step has not been reached.
@@ -534,7 +534,7 @@ Four tools are registered inside DSH, but **only one touches the session**. The 
 
 | Tool | What it does |
 | :-- | :-- |
-| `ctm_compact` | Session-layer move: tool results in this session become tombstones, originals go to the ledger. One call moves net-gainable blocks outside the budget in efficiency order (no 64 KB cap; `minNetGain` still applies); `minChars` (bytes) / `preserveRecent` (results) are tunable, and omitting `keepBytes` (bytes) derives it from the window (8%, clamped to 8 KB-512 KB). **No network, no certificate, no `baseURL`** |
+| `ctm_compact` | Session-layer move: tool results in this session become tombstones, originals go to the ledger. One call moves payable blocks outside the budget in efficiency order (no 64 KB cap; `paybackTurns` still applies); `minChars` (bytes) / `preserveRecent` (results) are tunable, and omitting `keepBytes` (bytes) derives it from the window (8%, clamped to 8 KB-512 KB). **No network, no certificate, no `baseURL`** |
 
 **Proxy remote control (starts or stops the process outside the session)**
 

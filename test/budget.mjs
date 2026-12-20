@@ -30,7 +30,12 @@ assert.equal(p.keepBytes, 282696)
 assert.equal(p.windowTokens, 1048576)
 assert.equal(p.total, 8420)
 assert.equal(p.movable, 8000) // 前两条各 4000 都够格；后两条在 recent 里，不参与
-assert.equal(p.gainable, 4000) // 第一条后面还压着 4420 字，不划算；第二条后面只剩 420 字，够格
+assert.equal(p.gainable, 0) // 总量在预算内（need=0）→ 没什么可搬
+
+// 超出预算时按效率序挑、整组回本（省下的 ×(1+回本期) ≥ 断点后全部重付）
+const p2 = pendingChars(s, { preserveRecent: 2, minChars: 512, keepBytes: 1000 })
+assert.equal(p2.keepBytes, 1000)
+assert.equal(p2.gainable, 8000) // need 7420 → 两条都挑上，省 8000，断点后 4420 字，回本期 2 够本
 
 // 合并过 DEFAULTS 的 conf 不能把「窗口×8%」压成固定 256KB（内部只认显式给的 keepBytes）
 import { DEFAULTS } from '../lib/session-tomb.mjs'

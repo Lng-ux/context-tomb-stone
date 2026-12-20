@@ -69,6 +69,15 @@ const base = { step: 1, now: 1_000_000 }
   ok(d.fire && d.forced, '工具原文占窗口 70% 时强制提醒')
 }
 
+// 7b. 有 bili 报的真实上下文用量时，强制通道按它算（别拿原文总量高估）
+{
+  const window = 1_000_000
+  const total = Math.round(0.7 * window * DEFAULTS.bytesPerToken) // 原文 70%
+  const s = observe(makeState(total), sample(total, 200 * KB, window))
+  const d = decide({ sample: { ...sample(total, 200 * KB, window), contextTokens: 240_000 }, state: s, last: undefined, ...base })
+  ok(!d.forced, 'bili 说真实占用只有 24% → 不强制')
+}
+
 // 8. 总量变少（被压缩）：新增清零，不立刻再提
 {
   const s = observe(makeState(900 * KB), sample(300 * KB, 300 * KB))
