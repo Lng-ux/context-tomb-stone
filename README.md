@@ -115,7 +115,8 @@ keep = clamp(window * 8%, 8 KB, 512 KB)      # fixed 256 KB when the window is u
 ```
 
 - Moves are picked in **efficiency order** (most bytes saved per byte behind it first) and are **one-shot**: a single call takes blocks outside the budget until the gap is covered - the 64 KB cap (`maxMoveBytes`) is gone, so one call clears the backlog instead of paying the prefix break several times;
-- the **payback gate** (`paybackTurns`, default 2): the set only moves if what it saves × (1 + paybackTurns) covers everything re-read after the break point (preserved tail and other messages included); explicit `keepBytes` lifts this gate;
+- **recent segment only** (`maxAfterBytes`, default 1 MB): blocks whose break-point cost (`after`, everything re-read after them) exceeds this are skipped — a break point too far up costs far more than it saves;
+- the **payback gate** (`paybackTurns`, default 6): the set only moves if what it saves × (1 + paybackTurns) covers everything re-read after the break point (preserved tail and other messages included); explicit `keepBytes` lifts both gates;
 - the **last 6 tool results never move** — they are what the model is using;
 - single blocks **under 512 bytes stay** (a tombstone would be bigger than the block);
 - obvious progress bars, empty results and one-off runs (`ok`, `done`, pure progress lines) are ordinary blocks too: **no special case** — replacing them breaks the cache just the same, so they follow the same efficiency order, budget and net-gain gate; once picked they become tombstones in the ledger and are cleaned up later by the ledger's retention rules.

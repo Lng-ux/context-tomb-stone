@@ -27,9 +27,9 @@ const ok = (cond, label) => {
   const p = planSelection(results, { windowBytes: 100000, preserveRecent: 2, paybackTurns: 0 })
   ok(p.chosen.length === 0, `回本期 0 时整组抵不上断点之后所有内容 → 不搬，实际 ${p.chosen.length}`)
   ok(p.capped, '搬完仍超预算 → capped')
-  // 默认回本期 2：省下的 64000 × 3 = 192000 ≥ 断点后 72000 → 够本，搬
+  // 默认回本期 6：省下的 64000 × 7 = 448000 ≥ 断点后 72000 → 够本，搬
   const p2 = planSelection(results, { windowBytes: 100000, preserveRecent: 2 })
-  ok(p2.chosen.length === 8, `默认回本期 2 → 3 轮内回本，搬 8 块，实际 ${p2.chosen.length}`)
+  ok(p2.chosen.length === 8, `默认回本期 6 → 7 轮内回本，搬 8 块，实际 ${p2.chosen.length}`)
   ok(p2.saved === 64000, `省下 64000，实际 ${p2.saved}`)
 }
 
@@ -45,7 +45,7 @@ const ok = (cond, label) => {
 {
   const g = []
   for (let i = 0; i < 8; i++) g.push({ index: i, bytes: 3000, garbage: i === 1 })
-  const p = planSelection(g, { windowBytes: 100000 })
+  const p = planSelection(g, { windowBytes: 100000, paybackTurns: 0 })
   ok(p.chosen.length === 0, `垃圾不再无条件进选择，实际 ${p.chosen.length}`)
 }
 
@@ -76,6 +76,17 @@ const ok = (cond, label) => {
   const p = planSelection(r, { windowBytes: 100000, preserveRecent: 0, paybackTurns: 0 })
   ok(p.chosen.length === 0, `真实 after 把别的消息也算进去 → 整组不够本，实际 ${p.chosen.length}`)
   ok(p.saved === 0, `一块也不搬，实际 ${p.saved}`)
+}
+
+// 8. 只看最近这一段：断点代价（after）超过 maxAfterBytes 的块不参与
+{
+  const r = []
+  for (let i = 0; i < 12; i++) r.push({ index: i, bytes: 20000, garbage: false })
+  const all = planSelection(r, { windowBytes: 100000, preserveRecent: 2, paybackTurns: 6 })
+  const win = planSelection(r, { windowBytes: 100000, preserveRecent: 2, paybackTurns: 6, maxAfterBytes: 60000 })
+  ok(all.chosen.length > 0, `不设窗口时能搬，实际 ${all.chosen.length}`)
+  ok(win.chosen.every((c) => all.chosen.some((a) => a.index === c.index)), '设窗口时选的块是全量选择的子集')
+  ok(win.saved < all.saved, `设窗口后省得更少（只动最近一段），实际 ${win.saved} < ${all.saved}`)
 }
 
 console.log('\n全部通过（' + pass + ' 条）')
