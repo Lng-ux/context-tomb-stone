@@ -269,6 +269,8 @@ DSH 插件在 `agent/pre-step` 挂一个观察者，每步算两件事：这个�
 
 DSH 插件层用的是同一把闸，只是作用在会话记录上：`ctm_compact` 动任何东西之前，先问本机 billion-context 的 `/__bili/sessions` 里这个会话（按 DSH 会话 id 对，对不上就退回最近活跃的那个，用真实的 ISO `lastSeen` 字段），把今天的 foldCount 和上次看到的比。只有 foldCount 涨过才允许新墓碑；提醒走同一把闸但不记账（peek，能说「现在正好」但不会花掉机会；真开口了才记下这次折叠），真搬的 `ctm_compact` 才用 `consume=true` 花掉它。提醒和真搬各记 `nudgedFold` / `movedFold`，互不偷额度。第一次见到一个会话（或者 bili 重启、foldCount 倒退）只立基准——插件来之前的折叠不算。bili 没在跑或不认识这个会话时，闸让路放行：插件是自足的，折叠只是便车。传 `force: true` 可越闸，或设 `CTM_FOLD_AWARE=0` 关掉它。
 
+折过之后，摘要块之前的历史已经被压成摘要——再去搬它之前的工具结果等于没搬。所以有折叠时，墓碑只搬**摘要块之后**的原文：每次看到 `foldCount` 涨，就把此刻记为折叠边界（`foldBoundary`）；`ctm_compact` 和 `pendingChars` 都只认边界之后的工具结果。没 bili、没折过（边界 0）时不做这层过滤，独立档照旧。
+
 - 强制提醒（上下文快满）可以越过闸喊，但真搬仍要看闸。只有「强制提醒 + 闸没放行」时提醒文案才写 `force: true`（那要多断一次缓存，所以明说）；闸放行时只说 `ctm_compact`。
 - 代理那套增长阈值是另一回事；DSH 插件这条路（推荐的那条）只看折叠数。
 - 代理默认不开：`ctm proxy --fold-aware`。插件闸默认开着，没 bili 也无害。

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4（2026-12-21）
+
+- **有 bili 折叠时只搬摘要块之后的原文**：bili 折过之后，摘要块之前的历史已经被压成摘要——再去搬它之前的工具结果等于没搬（请求里根本没有那段原文）。新增 `foldBoundary(sid)`：每次观察到 bili `foldCount` 变化就把此刻记为折叠边界；`tombstoneSession` / `pendingChars` 加 `since` 过滤，只考虑边界之后的工具结果。没 bili / 没折过（边界 0）不过滤，独立档照旧。
+- 测试：新增 `test/boundary.mjs`（5 组：边界过滤 / 无边界照旧 / 边界后无够格块 / pendingChars 同尺 / foldBoundary 跟随 foldCount）。
+
 ## 0.5.3（2026-12-21）
 
 - **只看最近一段（`maxAfterBytes`，默认 1 MB）**：断点代价（`after`，该块之后要重付的全部内容）超过这个数的块不参与挑选——断点太靠上，重付的远大于净赚。0.5.2 的回本期在大会话里仍会被最早那批块拖死（最早的块 after 几千万字节），窗口把候选限制在最近约 1 MB 内容里（≈30 万 token），断点代价可控。
