@@ -29,7 +29,7 @@ ctm proxy            # local proxy on http://127.0.0.1:18789
 
 | You use | One line |
 | --- | --- |
-| DeepSeek Harness | just install; the DSH plugin exposes `ctm_compact` |
+| DeepSeek Harness | just install; the DSH plugin swaps tool results ≥ 4 KB for tombstones in place; `ctm_compact` is the manual fallback |
 | Claude Code | add a `ctm hook claude` hook to `settings.json` (snippet below) |
 | Gemini CLI | same, with `ctm hook gemini` |
 | any client with a `baseURL` | `http://127.0.0.1:18789/ctm/https://api.deepseek.com` |
@@ -116,10 +116,10 @@ keep = clamp(window * 8%, 8 KB, 512 KB)      # fixed 256 KB when the window is u
 
 - Moves are picked in **efficiency order** (most bytes saved per byte behind it first) and are **one-shot**: a single call takes blocks outside the budget until the gap is covered - the 64 KB cap (`maxMoveBytes`) is gone, so one call clears the backlog instead of paying the prefix break several times;
 - **recent segment only** (`maxAfterBytes`, default 1 MB): blocks whose break-point cost (`after`, everything re-read after them) exceeds this are skipped — a break point too far up costs far more than it saves;
-- the **payback window** (`paybackTurns`, default 6): a set may move even when it does not save immediately — it is allowed to pay the break-point cost up front and break even within `paybackTurns` turns, i.e. what it saves × (1 + paybackTurns) covers everything re-read after the break point (preserved tail and other messages included); explicit `keepBytes` lifts both limits;
+- the **payback steps** (`paybackSteps`, default 8): cost-based — `(rewrite after break point + card cost) / (net saving × cache-hit price ratio)`; `cacheHitRatio` defaults to 0.1 and `cardBytes` to 160. A set that does not break even within `paybackSteps` does not move; explicit `keepBytes` lifts the limit. **`cacheHitRatio` (cache-hit price / full price ratio) is configurable** via the `ctm_compact` parameter `cacheHitRatio`, CLI `--cache-hit-ratio`, or env `CTM_CACHE_HIT_RATIO` (default 0.1) — cheaper cache hits make moving harder to pay back (e.g. DeepSeek official ~2% = 0.02);
 - the **last 6 tool results never move** — they are what the model is using;
 - single blocks **under 512 bytes stay** (a tombstone would be bigger than the block);
-- obvious progress bars, empty results and one-off runs (`ok`, `done`, pure progress lines) are ordinary blocks too: **no special case** — replacing them breaks the cache just the same, so they follow the same efficiency order, budget and net-gain gate; once picked they become tombstones in the ledger and are cleaned up later by the ledger's retention rules.
+- obvious progress bars, empty results and one-off runs (`ok`, `done`, pure progress lines) are ordinary blocks too: **no special case** — replacing them breaks the cache just the same, so they follow the same efficiency order, budget and payback-steps gate; once picked they become tombstones in the ledger and are cleaned up later by the ledger's retention rules.
 
 ### 3. What stays behind
 
@@ -132,7 +132,7 @@ retrieve: ctm show 12
 ```
 
 Tool name + ledger id, original size, content hash (first 12 chars), key lines **copied verbatim** from the original (errors, ports, paths, versions — never paraphrased), and the command that brings it back.
-These lines are the index the model reads; the valuable bits stay visible so the model rarely needs a round-trip.
+These lines are the index the model reads; the valuable bits stay visible so the model rarely needs a round-trip. Lines are ranked by priority tier: error messages and non-zero exit codes first, then stack frames (at most 2, distinct files), ports, hard rules, commands, and paths. Wrapper boilerplate lines (`[cwd: …]`, `[exit code: 0]`, `[Notice: …]`, `=== FILE` headers) are never picked; `error` identifiers inside source code (e.g. `catch (error)` or `log("…failed")`) do not count as runtime errors, while non-zero `[exit code: N]` is kept. Near-duplicates collapse to one, and the card joins the top two lines (head-truncated with `…` when long).
 
 ### 4. What the ledger actually stores
 
@@ -156,7 +156,8 @@ Real numbers from one machine after 514 blocks: `ledger` 514 rows, `blobs` 512 p
 ```
 ctm list                 recently moved blocks (id, tool, reason, snippet)
 ctm show 12              retrieve the original (zstd decompressed, verbatim)
-ctm search port          keyword search (FTS5 trigram, CJK-friendly)
+ctm show --seq 6789      retrieve by session event seq (--session, --offset/--limit for paging)
+ctm search port          keyword search (trigram + porter FTS5, RRF fusion, CJK-friendly)
 ```
 
 - `ctm show` refreshes that row's `last_read`, which **feeds the retention policy** — read blocks live longer;
@@ -234,18 +235,26 @@ The plugin layer is cleaner (no network, no certificates, no address rewriting),
 | Extra cost | summary tokens | zero model calls, zero tokens |
 | Stacking | runs second | runs first; together: 43% more moved across 45 real sessions |
 
-### 9. The nudge: it never moves anything for you
+### 9. In-place tombstoning (DSH default) and the nudge (fallback)
 
-The DSH plugin adds one `agent/pre-step` observer. Each step it measures how many bytes of tool results sit in the window, and how many actually moved since the previous nudge (growth accumulates; it resets when the total drops, e.g. after a compaction). It speaks only when all of these hold:
+**The primary mechanism in DSH is auto-tomb (`lib/auto-tomb.mjs`)**: on `tools/post-execute`, before a tool result enters the next model turn, any successful result ≥ 4096 bytes is immediately replaced by a tombstone and written to the ledger — zero model decisions, no misses, and it only touches results just produced, never older history.
+
+- Skipped: error results, `block` decisions, `accept` decisions carrying only `value` (no `content`), `ctm_*` tools, and strings that are already tombstones.
+- Turn off: `CTM_AUTO=0`; threshold: `CTM_AUTO_MIN_BYTES` (bytes, default 4096).
+- **No double tombstones & retries**: retrieved originals from `ctm show` are passed straight to the model — two guards cover this: ① `ctm*` tools or commands running `ctm show` (`ctm.mjs show`, full paths, Python list args, etc.) ② output matching the fixed `ctm show` header. Re-reading the exact same output **in the same session** reuses the **same tombstone id** (it does not put the full text back into context or create a new ledger row); a different session reading that text for the first time is still moved normally, never blocked by another session or the proxy layer. Non-zero `ops_bash` exits (trailing `[exit code: N]` / `timed out`) and PTC sub-calls inside `run_code` are left untouched.
+- **Retrieving originals**: every tombstone carries its id and a retrieval hint. Call the built-in **`ctm_show`** tool (`id`, optional `offset`/`limit`) — this works even when `ctm` is not on `PATH`. `ctm_show` never rewrites conversation history; it only records `last_read` in the ledger. Originals over 256 KB also keep a full-text archive so omitted middle sections can be retrieved intact before retention expiry.
+- Only in the DSH plugin; the proxy, hooks and log recovery still move on their own hook points.
+
+**The nudge and `ctm_compact` are the fallback** for manual, budget-driven or fold-boundary cleanup. The nudge never moves anything for you: the DSH plugin also adds one `agent/pre-step` observer. Each step it measures how many bytes of tool results sit in the window, and how many actually moved since the previous nudge (growth accumulates; it resets when the total drops, e.g. after a compaction). It speaks only when all of these hold:
 
 1. **growth**: at least 60 KB (about 17.8k tokens) of new tool output has accumulated since the previous nudge - a fixed step, independent of window size, deliberately below billion-context's own fold floor so the nudge arrives before it folds;
 2. **cooldown**: at least 20 model steps **and** 10 minutes have passed since the previous nudge (counted per session);
-3. **something left to move**: the same picker the mover uses yields a positive set (efficiency order, need met, payback within `paybackTurns`);
+3. **something left to move**: the same picker the mover uses yields a positive set (efficiency order, need met, payback within `paybackSteps`);
 4. **fold gate**: billion-context must be ready for a move — the reminder shares the exact gate with `ctm_compact` and only peeks (it does not spend the chance); it records the fold only when it actually speaks. A near-limit session can bypass this gate.
 
 One override: when tool output already fills **60% or more** of the context window and at least 64 KB is net-gainable, it speaks even if the growth step has not been reached.
 
-When it does speak, it appends a single `<system-reminder>` line to the tail of that step's messages; older copies are stripped on the next step, so at most one stays in history. Whether anything actually moves is still the model's call via `ctm_compact` - the nudge never touches a tool result itself.
+When it does speak, it appends a single `<system-reminder>` line to the tail of that step's messages; older reminders in history are left untouched (deleting or editing messages mid-history breaks the cache prefix), and only the new line is appended — a few short lines may stay in history. Whether anything actually moves is still the model's call via `ctm_compact` - the nudge never touches a tool result itself.
 
 - Turn it off: `CTM_REMIND=0`
 - Growth step: `CTM_REMIND_GROWTH_BYTES` (bytes; the old `CTM_REMIND_MIN_BYTES` still works)
@@ -266,9 +275,9 @@ Fold-aware mode does not predict folds; it watches the fact: it asks the local b
 - **Proxy layer (`ctm proxy --fold-aware`)**: in the same outbound request the tombstone is swapped first and billion-context folds right after — both rewrites land in one request, so upstream pays one cache break. That is genuinely the same seam.
 - **Session layer (DSH plugin, on by default)**: `ctm_compact` edits the session surface, which only goes out with the next request; by the time we see `foldCount` go up, the fold already happened on the previous request. So strictly it is two consecutive breaks — one on the fold turn (already paid anyway), one on the move turn (extra). Not the same seam; but it is one extra break only, after which the same text reuses the same tombstone byte-for-byte and things settle once billion-context folds again.
 
-The DSH plugin layer uses the same ride-the-fold gate, applied to session records instead of request bodies. Before `ctm_compact` swaps anything, the plugin asks the local billion-context at `/__bili/sessions` for the live session (matched by DSH session id, falling back to the most recently active by the real ISO `lastSeen` field) and compares today's foldCount with the one it last saw. New tombstones are allowed when that count has gone up since the last move; the reminder peeks at the same gate without spending it (it can say "now is a good time" but cannot consume the chance; only when it actually speaks does it record the fold), while the real `ctm_compact` spends it with `consume=true`. The reminder and the mover keep separate nudgedFold / movedFold markers so they never steal each other's turn. First sight of a session (or a bili restart where the count drops) only sets a baseline — folds that happened before the plugin arrived do not count. If billion-context is not running or does not know the session, the gate steps aside and the move proceeds: the plugin is self-contained, folding is only a ride. Pass `force: true` to bypass the gate, or set `CTM_FOLD_AWARE=0` to disable it.
+The DSH plugin layer uses the same ride-the-fold gate, applied to session records instead of request bodies. Before `ctm_compact` swaps anything, the plugin asks the local billion-context at `/__bili/sessions` for the live session (matched strictly by DSH session id; if the id was given and is not in the list, it returns nothing and allows the move rather than borrowing another session's foldCount) and compares today's foldCount with the one it last saw. New tombstones are allowed when that count has gone up since the last move; the reminder peeks at the same gate without spending it (it can say "now is a good time" but cannot consume the chance; only when it actually speaks does it record the fold), while the real `ctm_compact` spends it with `consume=true`. The reminder and the mover keep separate nudgedFold / movedFold markers so they never steal each other's turn. First sight of a session (or a bili restart where the count drops) only sets a baseline — folds that happened before the plugin arrived do not count. If billion-context is not running or does not know the session, the gate steps aside and the move proceeds: the plugin is self-contained, folding is only a ride. Pass `force: true` to bypass the gate, or set `CTM_FOLD_AWARE=0` to disable it.
 
-Once bili has folded, everything before its summary block is already compressed — tombstoning tool results there buys nothing. So with folding present, the tombstone only touches text **after the summary block**: every time `foldCount` grows, that moment is recorded as the fold boundary (`foldBoundary`), and both `ctm_compact` and `pendingChars` only consider tool results after it. Without bili (or before any fold, boundary 0) there is no such filter and standalone mode behaves as before.
+Once bili has folded, everything before its summary block is already compressed — tombstoning tool results there buys nothing. So with folding present, the tombstone only touches text **after the summary block**: every time `foldCount` grows, that moment is recorded as the fold boundary (`foldBoundary`), and both `ctm_compact` and `pendingChars` only consider tool results after it. Without bili (or before any fold, boundary 0) there is no such filter and standalone mode behaves as before; if bili disappears or no longer knows this session, the stale boundary is cleared too, so older history is not kept out.
 
 - A forced reminder (context nearly full) may fire even while the gate says wait, but the real `ctm_compact` still checks the gate. The reminder text says `force: true` only in that forced-and-blocked case — that bypass costs one extra cache seam, so it is stated, not hidden. When the gate allows, the reminder simply says `ctm_compact`.
 - The proxy's older growth-threshold heuristic is separate; on the DSH plugin path (the recommended one) the fold count is the only trigger.
@@ -323,7 +332,7 @@ One ledger, seven cases. The first five are genuine access paths — which one y
 
 | # | Case | Best for | Certs / privileges | Saves tokens | Status |
 | --- | --- | --- | --- | --- | --- |
-| 1 | DSH in-process plugin (`ctm_compact`) | DeepSeek Harness | none | yes | shipped |
+| 1 | DSH in-process plugin (`tools/post-execute` hook auto-tombstoning + `ctm_compact` fallback) | DeepSeek Harness | none | yes | shipped |
 | 2 | Native hooks `ctm hook` | Claude Code, Gemini CLI | none | yes | implemented, self-tested |
 | 3 | `/ctm/` prefix | any key-mode client with `baseURL` | none | yes | tested |
 | 4 | Launcher `ctm run` | sign-in clients | root CA auto-installed | yes | tested |
@@ -339,9 +348,9 @@ npm i -g context-tomb-stone
 
 DSH freezes the assembled request, so a plugin cannot rewrite it; what it can rewrite is the session record. `ctm_compact` replaces tool results with tombstones via `surfaceOp: replace`, leaving the original events in the stream.
 
-### 2. Native hooks (Claude Code / Gemini CLI)
+### 2. Native hooks (Claude Code)
 
-Paste this into Claude Code's `settings.json` (`ctm` must be on PATH):
+Only **Claude Code** is recommended for native-hook mode. Add this to `settings.json` (`ctm` on PATH, or point `command` at `node <path>/bin/ctm.mjs hook claude`):
 
 ```json
 {
@@ -353,22 +362,16 @@ Paste this into Claude Code's `settings.json` (`ctm` must be on PATH):
 }
 ```
 
-Gemini CLI is the same idea, with a different event and command:
+It shares the exact decision rules of DSH in-process tombstoning (`lib/tomb-core.mjs`):
 
-```json
-{
-  "hooks": {
-    "AfterTool": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "ctm hook gemini" }] }
-    ]
-  }
-}
-```
+- Returns `hookSpecificOutput.updatedToolOutput` in the tool’s original shape: strings become the tombstone; objects (e.g. `{stdout,stderr,interrupted,...}` for Bash) have their longest text field replaced; `content[]` arrays have only the largest text block replaced (images and other blocks stay intact). The tombstone ends with the `ctm show <id>` recovery hint.
+- Default minimum size is 4 KB (`CTM_AUTO_MIN_BYTES`, UTF-8 bytes). Non-zero exit codes or error results are left alone. `ctm show` commands and `ctm show` output headers pass through without being re-wrapped. Re-reading identical text in the same session is replaced with the same existing tombstone id instead of keeping a second copy of the full output.
+- Set `CTM_HOOK=0` (or `CTM_AUTO=0`) to turn hook tombstoning off.
 
-The hook reads stdin and writes only the patch to stdout:
+**Why other harnesses are not listed here:**
 
-- Claude Code — `PostToolUse` → `hookSpecificOutput.updatedToolOutput`, preserving the tool’s output shape (`{stdout,stderr,interrupted,isImage}` for Bash).
-- Gemini CLI — `AfterTool` → `decision:"deny"` + `reason`; `reason` replaces the tool result.
+- **Gemini CLI** `AfterTool` cannot replace tool output: `decision:"deny"` turns the result into `Tool result blocked: …` with an execution error (a fake failure), keeping the original text in context. `ctm hook gemini` therefore **passes through by default** — do not configure it.
+- **Codex** `PostToolUse` rejects `updatedMCPToolOutput` with `unsupported updatedMCPToolOutput`; **Qwen Code** `PostToolUseHookOutput` has no replacement field. Use proxy modes 3–5 for these.
 
 Unknown shapes, malformed input, an unwritable ledger — **always pass through, exit code 0**. A tombstone never breaks a client.
 
@@ -531,13 +534,14 @@ Thirteen `ctm` commands, plus four plugin tools that live inside a DSH session �
 
 ### DSH plugin tools
 
-Four tools are registered inside DSH, but **only one touches the session**. The other three are a remote control for the proxy outside it — keep them apart.
+Five tools are registered inside DSH: `ctm_compact` rewrites the session, `ctm_show` retrieves originals (it only records `last_read` in the ledger, never rewrites the session), and the other three are a remote control for the proxy outside it — keep them apart.
 
-**Session layer (rewrites the conversation — this one only)**
+**Session layer (rewrite the conversation / retrieve originals)**
 
 | Tool | What it does |
 | :-- | :-- |
-| `ctm_compact` | Session-layer move: tool results in this session become tombstones, originals go to the ledger. One call moves payable blocks outside the budget in efficiency order (no 64 KB cap; `paybackTurns` still applies); `minChars` (bytes) / `preserveRecent` (results) are tunable, and omitting `keepBytes` (bytes) derives it from the window (8%, clamped to 8 KB-512 KB). **No network, no certificate, no `baseURL`** |
+| `ctm_compact` | Session-layer move: tool results in this session become tombstones, originals go to the ledger. One call moves payable blocks outside the budget in efficiency order (no 64 KB cap; `paybackSteps` still applies); `minChars` (bytes) / `preserveRecent` (results) are tunable, and omitting `keepBytes` (bytes) derives it from the window (8%, clamped to 8 KB-512 KB). **No network, no certificate, no `baseURL`** |
+| `ctm_show` | Retrieves a tombstoned original by `id` (supports `offset`/`limit` paging). Never rewrites conversation history; only records `last_read` in the ledger so read entries live longer under retention |
 
 **Proxy remote control (starts or stops the process outside the session)**
 
@@ -547,7 +551,7 @@ Four tools are registered inside DSH, but **only one touches the session**. The 
 | `ctm_start` | Starts `ctm proxy` on this machine: pass the real upstream (e.g. `https://api.deepseek.com`), port defaults to 18789; only clients pointed at it are affected — DSH's own session does not go through it |
 | `ctm_stop` | Stops that proxy; ledger and tombstones stay put, it just takes no new requests |
 
-In one line: **`ctm_compact` is the session layer, the other three are the proxy layer** — the plugin gives you the first, the rest just save you a terminal.
+In one line: **`ctm_compact` rewrites the session, `ctm_show` retrieves originals, and the other three are the proxy layer** — the plugin gives you the first two; the rest just save you a terminal.
 
 ## License
 

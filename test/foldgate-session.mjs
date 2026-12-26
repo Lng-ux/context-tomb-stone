@@ -14,13 +14,14 @@ const sess = (contextTokens, foldCount, extra = {}) => ({ contextTokens, foldCou
 {
   const list = [sess(1000, 1, { id: 'a' }), sess(2000, 2, { id: 'b', live: false })]
   ok(pickSession(list, 'b')?.id === 'b', '按 id 挑得到（哪怕不 live）')
-  ok(pickSession(list, 'zzz')?.id === 'a', '挑不到就给最近活跃的')
+  ok(pickSession(list, 'zzz') === null, '指定 sessionId 挑不到时返回 null，不串到别的会话')
+  ok(pickSession(list, '')?.id === 'a', '未指定 sessionId 时才回退最近活跃会话')
   ok(pickSession([], 'a') === null && pickSession(null, 'a') === null, '空列表返回 null')
   const iso = [
     { id: 'old', live: true, lastSeen: '2026-12-15T10:00:00.000Z' },
     { id: 'new', live: true, lastSeen: '2026-12-16T10:00:00.000Z' },
   ]
-  ok(pickSession(iso, 'zzz')?.id === 'new', '按 ISO lastSeen 挑最近活跃的')
+  ok(pickSession(iso, null)?.id === 'new', '未指定 sessionId 时按 ISO lastSeen 挑最近活跃的')
 }
 
 // 2. 首见只立基准（不把装上插件前就折过的那次算进来）

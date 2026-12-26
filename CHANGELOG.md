@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.0.0（2026-12-26）
+
+- **无 bili 独立运转**：没有 billion-context 时，DSH 当场搬、会话层 `ctm_compact`（不传 force）、提醒、代理层 `--fold-aware` 独立增长档、Claude/Gemini 原生钩子都能自己工作；`ctm_show` 取回指引写进 DSH 墓碑，CLI 钩子墓碑附 `node <ctm.mjs 绝对路径> show <id>` 兜底；bili 掉了或列表里没有本会话时清掉旧折叠边界，不挡存量结果；新增 `test/standalone-no-bili.mjs`（15 条）纳入 `npm test`。
+- **三组独立审计 + 复核实测问题全面修复**（专项回归见 `test/audit-fixes.mjs`，42 条，已纳入 `npm test`）：
+  - **FTS 同步与迁移**：补 `ledger_au` / `ledger_au_word` 两个 `AFTER UPDATE` 触发器——旧版先插 `tombstone=NULL` 再 UPDATE 补墓碑，导致墓碑与短哈希不进 FTS 索引、prune 留幽灵命中、对任何新行 `DELETE FROM ledger` 都会抛 `database disk image is malformed`。新增触发器时/老库无 trigram 表时/`docsize` 影子表计数不一致时自动 `'rebuild'`；打开账本额外跑 FTS5 `integrity-check(rank=1)`（约 10ms）自动修索引与主表错位。
+  - **保留期不误删新行**：`pruneExpired` 改为逐行按入库时间 `l.at` 判新鲜度、按 `id` 标记 `pruned`，blob 只在没有任何 kept 行引用时才删（旧版 40 天前复用 blob 的新行会被立刻标 pruned）；顺手清理无任何账本行引用的孤儿 blob、校准 `refcount`；`freedBytes` 改按压缩后真实字节统计并另报原文体积，CLI 注明 `--vacuum` 才收缩文件。
+  - **当场搬不再丢 >256KB 中段原文**：auto-tomb 在 DSH 会话落盘前替换（日志里只会写墓碑），原先 >256KB 走 headtail 只存头尾 16KB，中段物理丢失。现在超过 256KB 的原文自动额外写全文存档 `<state>/archive/<hash>.zst`（zstd），`ctm show` / `ctm_show` 优先从全文存档取回完整内容；到期 prune 删 blob 时同步清理对应存档文件。
+  - **回取体验**：DSH 插件新增取回工具 `ctm_show`（按 `id` 取回，支持 `offset`/`limit` 分页，解决 PATH 里没有 `ctm` 命令时模型取不回原文的问题；不改会话历史，只在账本记下 `last_read`）；当场墓碑与会话层墓碑都附带可执行的取回指引；headtail 回取自动补全文；日志找回写回 blobs 缓存、更新 `last_read`、用真实命中路径覆盖失效 `log_path`。
+  - **报错原文保护**：识别 DSH `ops_bash` 非零退出（`isError=false` 但末尾独立行 `[exit code: N]` / `timed out after ...` / `killed by signal ...`）——`auto-tomb`、`ctm hook`、`ctm_compact`、`pendingChars` 统一不搬报错块；只锚定最后一行，不误杀正文里引用历史报错的正常结果；Claude 钩子补字符串退出码 `exitCode:"1"`、`exit_code`、`input.is_error`。
+  - **PTC 子调用豁免**：与 DSH 官方 spill-policy 一致（`exec.parent` 存在或 `rootCallId !== callId`），跳过 `run_code` 派生的子调用，不污染重建日志；会话层同样跳过 `tool/ptc-dispatch` 的 `subCallId`。
+  - **去重与二次墓碑口径**：移除 `alreadyInLedger` 全局 `blobs` 拦截（它让同会话/跨会话重读同一原文直接把全文放回上下文，代理层入账也会堵死当场搬）。防二次包交给回取命令/输出抬头两闸；同会话重复出现同一原文由 `writeLedger` 复用同一张墓碑编号，不新增账本行也不把原文放回上下文。
+  - **回本挑块不再全有或全无清零**：`selectProfitableSet` 枚举最早缓存断点，按「同批搬走的块换成小卡片、不再按原文重复计入断点重付」的真实代价判断回本（避免把 1~2 步就回本的大批块误判为不回本），在该断点下挑出回本且最划算的子集——避开个别断点代价巨大的块，留下能回本的组合。
+  - **墓碑与钩子保形**：写真实工具名（不再硬编码 `dsh-tool`）、路径提示进墓碑；文本原位替换（第一个文本块位置放墓碑），图片/非文本块保持原位置与引用不被挪到墓碑前；Claude 钩子支持 `Read` 的 `file.content` 嵌套结构、MCP 顶层块数组、`stdout`/`stderr` 等多个够格文本同时替换。
+  - **提醒与搬运同口径**：`pendingChars` 统一用 UTF-8 字节（修掉中文「字符减字节预算」「字符 after 比字节阈值」混算），与 `tombstoneSession` 同样过滤 `since`/`maxAfterBytes`/报错块；`ctm_compact` 在 `moved=0` 时按 `reason`（`budget`/`payback`/`no-candidates`）如实回复，不再一律说「总量在预算内」。
+  - **折叠边界与闸不串号**：`foldBoundary` 只在两次观测之间 `foldCount` 真增长时设边界（取上次确认未折时刻），首见（含 `foldCount=0`）不再误设边界把历史存量排除；`foldgate.pickSession` 对明确指定的 sessionId 找不到时返回 `null` 而不回退到别人会话。
+  - **代理 MITM 接入 foldAware**：HTTP 普通转发与 MITM 共用同一个 `decideApply` 闭包和 `foldStates`，MITM 不再绕过折叠感知乱改新块，且写入来源补 `harness: 'proxy'`；移除会随折后块数缩短而永久卡死新块的绝对下标 `sinceBlock`。
+  - **检索质量**：修 1–2 字中文词（如「缓存」「墓碑」）因 trigram 最少 3 字而漏召回（FTS 结果不足时或短 CJK 词自动用字面匹配补齐去重）；字面兜底不受 `%`/`_` 通配符干扰；含 `*`/`/`:` 等特殊符号的词不让 porter 改写语义。
+  - **日志找回**：`recoverByHash` 改 async 并定期让出事件循环（不卡宿主数秒），加时间/字节预算与 zstd/gz 解压上限；支持 pretty JSON 整份解析、截断行字符串字面量兜底、`.zst` 全文存档直读；`sessionId` 只按完整路径段匹配（不再误配 `session-abcd-5678` 兄弟目录）。
+  - **CLI 与资源安全**：`--help`/`where`/`run`/`ca`/`mitm` 等不再创建 SQLite 文件；`hook gemini` 非 legacy 直接退出不开库；`show --limit 0`、负数、`NaN` 一律明确报错（不再提示原地踏步 offset 死循环）；`--seq` 与位置 id 冲突报错、跨会话歧义提示加 `--session`；`arg` 不再把下一个 `--flag` 当值；`busy_timeout` 从 5s 降到 1.5s 减少主线程冻结，`BEGIN IMMEDIATE` 抢不到锁直接抛给外层退避重试不再裸写，自旋忙等改 `Atomics.wait`；`ctm_status` 关闭临时数据库连接修句柄泄漏；清理仓库误生成的 `CON` 文件。
+- **第二轮独立审计回归（接入层 / 核心 / CLI）**：`test/audit-fixes-2.mjs`（10 条，已纳入 `npm test`）。
+  - `selectProfitableSet` 不再只评估最小前缀：对每个最早断点同时试字节升序/降序并逐前缀评估，找到回本组合，同时保留「够 need 且超出最少」的选择标准。
+  - `applyTombstones` 在 `allowNew=false` 时先扫全部块，把账本里已有记录的旧块重新贴回墓碑，新块不碰；修掉历史块退回原文、白断缓存的问题。
+  - `pruneExpired` 把待删 SELECT 挪进 `BEGIN IMMEDIATE` 事务；删 blob 前先把 `archive/<hash>.zst` 改名暂存，COMMIT 后才删，ROLLBACK 能恢复；并删掉空循环。
+  - `host` 的 `ctm_show` 取回后更新账本 `last_read` 并恢复被清理行状态；`start`/`stop` 串行化，工具参数改为合法 JSON Schema；`ctm_show` 取回超过 256KB 时同步写全文存档。
+  - 折叠边界在 `CTM_FOLD_AWARE=0` / bili 无列表 / 无本会话时清掉；`since` 改到 `foldGate` 之后计算；`minChars` 改按 UTF-8 字节；报错标记容忍末尾换行/CRLF。
+  - CLI `--no-hint` 等布尔参数不再吞掉下一个位置参数；`ctm prune` 不带 `--yes` 不真删；`list` 输出 `state`；`show` 从日志找回时写全文存档；日志 JSON 未知键继续走宽松文本兜底。
+
+- **原生钩子与 DSH 当场换墓碑对齐**：抽出共用判定 `lib/tomb-core.mjs`（DSH `auto-tomb` 与 `ctm hook` 同源）。Claude `ctm hook claude` 改为默认 ≥4KB（原 512B，`CTM_AUTO_MIN_BYTES` 可配）、报错结果不搬、回取防二次包（`ctm show` 命令 / 输出抬头不包；同会话重读同一原文复用同编号墓碑），`CTM_HOOK=0`（或 `CTM_AUTO=0`）可关；保留原 `tool_response` 形状（`stdout`/`stderr`/`file.content`/多个文本块按原结构原位替换，图片等非文本块引用不动），墓碑附带 `ctm show <id>` 指引。修复 Gemini 钩子 bug：原 `handleGemini` 返回 `decision:"deny"`，Gemini CLI `AfterTool` 会把它变成 `Tool result blocked:` 假报错而不是替换原文——现改为默认返回 `null` 放行（README 不再推荐 Gemini 配钩子）。核查 Codex 0.174 与 Qwen 0.29 后不接原生钩子（Codex dispatcher 对 `updatedMCPToolOutput` 报 unsupported、Qwen 无替换字段，走代理层）。重写 `tools/ctm-hook-test.mjs`（10 组，已纳入 `npm test`），Claude Code 2.1.337 容器真机端到端验证通过。
+- **墓碑卡片关键行更准**：重写 `extractFacts` 打分——模板废行（`[cwd: …]`、`[exit code: 0]`、`[Notice: …]`、`=== FILE` 外框、纯括号行）直接剔除；报错消息（区分大小写的异常类名 + `Error:` / `ENOENT` / HTTP 4xx/5xx 等，排除 `not a failure` 散文与 `ok 12 - 失败…` 测试通过行）排最前，堆栈帧次之（限 2 帧、同文件只留 1 帧），非零退出码保留但排在报错原因之后。代码行（含 `12 | ` 行号与 diff `+/-` 前缀）里的 `error` 变量、`throw new Error`、`log("…failed")` 不再冒充报错。纯代码内容兜底优先抄 `function`/`class` 签名。`tombstoneFor` 改成长行保留行首截断（带 `…`）、第二条放不下时不硬拼半句。新增 `test/card.mjs`（19 条断言，进 `npm test`）。
+
+结构变动大，从 0.6.1 直接跳 1.0.0：DSH 主力从「提醒 → 模型调 ctm_compact」变成「`tools/post-execute` 钩子当场自动换墓碑」，提醒与 `ctm_compact` 降为兜底；账本表结构与检索重写；搬运口径从净赚/回本期（按轮数）换成成本口径的回本步数。
+
+- **回本口径成本化**：`paybackTurns`（按字节估）换成 `paybackSteps`（默认 8）——`(断点后重写 + 卡片成本) / (净收益 × 缓存命中价比例)`，`cacheHitRatio` 默认 0.1、`cardBytes` 默认 160；`planSelection` / `tombstoneSession` 都返回回本步数并写进日志（`回本 N 步`）。`cacheHitRatio` 开放配置：`ctm_compact` 参数 `cacheHitRatio`、CLI `--cache-hit-ratio`、环境变量 `CTM_CACHE_HIT_RATIO` 三处都能改，默认仍 0.1（非法值自动回退 0.1），真搬与提醒 gainable 共用同一解析函数。顺手修掉 `ctm run` 的一个老毛病：`--` 前写的 ctm 选项（如 `--keep-bytes`、`--cache-hit-ratio`）以前没剥掉，会被当成命令名去执行（rc=127）；现在 `--` 前归 ctm、`--` 后原样给子命令。多块同搬时卡片成本只在 `paybackStepsFor` 按 `cards` 计一次，`selectProfitableSet` 不再重复加（补多块回本回归断言）。
+- **当场换墓碑**（参考 context-mode 的 PostToolUse）：新增 `lib/auto-tomb.mjs`，在 DSH `tools/post-execute` waterfall 里把 ≥ `CTM_AUTO_MIN_BYTES`（默认 4096）的成功工具结果立刻换成墓碑并写账本，零模型决策；`CTM_AUTO=0` 关；报错、`block`、带 `value` 的 accept、`ctm_*` 工具、已是墓碑的不碰。
+- **防二次墓碑（auto-tomb）**：以前只豁免工具名 `ctm*`（`name.startsWith('ctm')`），模型用 shell 跑 `ctm show` 取回原文，只要超过 4KB 又当场被包成一张新墓碑（实测发生：取回 #2644/#8763 又变成 #8763）。回取命令与回取输出两道闸直接放行原文（`isRetrieveCall` 认 `ctm show` 命令，`isRetrieveOutput` 认 `#id … seq=` + `墓碑 [已归档] #` 抬头），跳过写 `auto-tomb-skip` 日志。同会话重读同一原文不再把全文放回上下文，而是复用同一张旧墓碑（见上方审计修复条目）。
+- **值钱字段按价值密度选 + 去重**：`extractFacts` 从「四类正则取前 4 行」改成按权重（硬事实 1 / 端口 0.85 / 路径·命令 0.7 / 版本 0.5）÷ 长度打分，归一化后近重复只留一条。
+- **账本检索升级**：新增 `ledger_fts_word`（porter unicode61）与 trigram 表双路检索，`lib/search.mjs` 用 RRF(k=60) 融合并标 `via`，两路都没命中退回 LIKE 子串兜底；`ctm search` 改走它。
+- **回读支持 seq 分段**：账本 `ledger` 表加 `seq` 列（老库 `openStore` 自动补列，索引在建表/补列之后建），`ctm show --seq <n>`（可配 `--session`）定位，`--offset/--limit` 分段打印并提示接着看；`ctm list` 显示 seq；`ctm show` 原路径仍可用。
+- **日志兜底先按会话定位**：`lib/logs.mjs` 先按账本记的 `log_path`、再按 `session_id`（路径里带 session id 的文件，自动兼容 `session-` 前缀）挑候选，找不到再全量扫；账本 `ledger` 表加 `harness` / `log_path` 列，DSH 插件、hook、proxy 各自写入来源；`ctm show` 找回原文时补记 `log_path`。
+- **清掉死表与死模块**：新库不再建 `sessions` 表（老库里已有的旧数据不动），`ctm stats` 的会话数改按 `ledger.session_id` 去重；`lib/transform.mjs` 主写路径接回 `preparePayload`（>256KB 真走 `headtail` 头尾存储，和 README 一致）；删掉没人用的 `lib/ledger.mjs`，`test/smoke.mjs` 改走 `transform.writeLedger`，并加 headtail 与「不再建 sessions 表」断言。
+- **提醒只追加、不动历史**：清掉 `host.js` 里从没生效过的「删上一轮旧提醒」过滤代码和错误注释——它过滤的是 `agent/pre-step` 本步新消息，历史里的旧提醒一直原样保留（真删历史中间的消息会断缓存，反而有害）。新提醒只在末尾追加一行；README 中英文同步改口。
+- 测试：`test/search.mjs`（porter / trigram / RRF / seq / LIKE 兜底 / 重开 / 老库升级）、`test/auto-tomb.mjs`（当场墓碑各分支）、`test/auto-tomb-retrieve.mjs`（防二次墓碑 7 组）、`test/batch.mjs` 回本步数口径、`test/logs.mjs` 会话定位；`npm test` 全绿。
+
+
 ## 0.6.1（2026-12-22）
 
 - **代理层也认折叠边界**：代理层在链路里排在 bili 前面，每轮看到的是客户端原始请求体、并把它现改成带墓碑的请求体。补上和会话层同款的边界：`foldaware` 记下 `foldCount` 涨那一刻的请求体块数，`select` 只挑边界之后新长出的工具块，`transform` 把边界前的旧墓碑每轮重新贴回去（不重贴就会退回原文、白断一次缓存），`proxy` 把块数喂给 foldaware 再把边界传下去。没 bili / 没折过时边界为 0，独立档照常搬。

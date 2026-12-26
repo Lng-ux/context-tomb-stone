@@ -37,8 +37,9 @@ const p2 = pendingChars(s, { preserveRecent: 2, minChars: 512, keepBytes: 1000 }
 assert.equal(p2.keepBytes, 1000)
 assert.equal(p2.gainable, 8000) // need 7420 → 两条都挑上，省 8000，断点后 4420 字，回本期 2 够本
 
-// 合并过 DEFAULTS 的 conf 不能把「窗口×8%」压成固定 256KB（内部只认显式给的 keepBytes）
+// 只有真给了 keepBytes 才算显式覆盖；没给（或 undefined）时按窗口×8% 算。
 import { DEFAULTS } from '../lib/session-tomb.mjs'
-assert.equal(pendingChars(sessionOf([ctx(1048576)]), { ...DEFAULTS }).keepBytes, 282696)
+assert.equal(pendingChars(sessionOf([ctx(1048576)]), { ...DEFAULTS, keepBytes: undefined }).keepBytes, 282696)
+assert.equal(pendingChars(sessionOf([ctx(1048576)]), { keepBytes: 262144 }).keepBytes, 262144)
 
 console.log('PASS 预算 8/8：窗口换算 / 上下夹逼 / 无窗口兜底 / 显式覆盖 / DEFAULTS 合并 / pendingChars')

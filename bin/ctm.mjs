@@ -2,26 +2,30 @@
 import '../lib/preflight.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
-import { openStore, decompress } from '../lib/store.mjs'
+import { openStore, decompress, compress, sha256 } from '../lib/store.mjs'
+import { preparePayload, archivePathFor, HEADTAIL_BYTES } from '../lib/retention.mjs'
 import { defaultDb, stateHome } from '../lib/paths.mjs'
 import { startProxy } from '../lib/proxy.mjs'
 import { loadOrCreateCA, caPaths, isTrusted, installTrust, uninstallTrust, buildCombinedBundle } from '../lib/ca.mjs'
 import { DEFAULT_MITM_HOSTS, resolveMitmHosts, readLearnedHosts, learnHost, clearFallthrough, readFallthrough, forgetFallthrough } from '../lib/mitm.mjs'
 import net from 'node:net'
+import zlib from 'node:zlib'
 
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const USAGE = `context-tomb-stone ${pkg.version}（请求侧代理 + 账本查询）
 
-  ctm proxy --upstream <地址> [--port 18789] [--keep-bytes N] [--min-block N] [--preserve-recent N] [--log <文件>]
+  ctm proxy --upstream <地址> [--port 18789] [--keep-bytes N] [--min-block N] [--preserve-recent N] [--cache-hit-ratio 0.1] [--log <文件>]
              [--no-mitm] [--mitm-hosts a,b [--mitm-hosts-only] | --mitm-all] [--mitm-insecure] [--no-ca-install]
              [--upstream 省略时自动检测 127.0.0.1:18787 上的 billion-context 并串联] [--no-chain]
   ctm ca [--install | --uninstall]
   ctm env
-  ctm run -- <命令> [参数…]      启动器档：临时起代理，用环境变量只指给这条命令
+  ctm run [--cache-hit-ratio 0.1] -- <命令> [参数…]   启动器档：临时起代理，用环境变量只指给这条命令
+             回本配置：--cache-hit-ratio（0–1）或环境变量 CTM_CACHE_HIT_RATIO，默认 0.1
   ctm preset [claude|codex|gemini|qwen|opencode|aider|cursor]   各客户端 baseURL 怎么填
-  ctm hook claude|gemini         原生钩子档：从 stdin 读钩子 JSON，只把改动写回 stdout
+  ctm hook claude                原生钩子档：从 stdin 读钩子 JSON，只把改动写回 stdout（gemini 官方钩子不支持替换结果，默认不搬）
   ctm list [--session <id>] [--limit 20]
-  ctm show <id> [--head 4000]
+  ctm show <id> [--head 4000] [--offset N] [--limit N|all]
+  ctm show --seq <seq> [--session <id>] [--offset N] [--limit N|all]
   ctm search <关键词> [--limit 10]
   ctm prune [--full-days 7] [--keep-days 30] [--pin-factor 3] [--vacuum]
   ctm stats
@@ -45,17 +49,23 @@ function probePort(host, port, timeoutMs = 400) {
 
 function arg(flags, name, dflt) {
   const i = flags.indexOf(name)
-  return i >= 0 && flags[i + 1] !== undefined ? flags[i + 1] : dflt
+  // 下一项本身是 -- 选项时不把它误当成值（与 parseArgs 规则一致，避免 --session --seq 把 '--seq' 当 session id）
+  return i >= 0 && flags[i + 1] !== undefined && !String(flags[i + 1]).startsWith('--') ? flags[i + 1] : dflt
 }
 
 function parseArgs(rest) {
   const pos = []
   const flags = []
+  const BOOL_FLAGS = new Set([
+    '--clear', '--combined', '--dry-run', '--fold-aware', '--help', '--install', '--mitm-all',
+    '--mitm-hosts-only', '--mitm-insecure', '--no-ca-install', '--no-chain', '--no-hint', '--no-mitm',
+    '--refresh', '--ssl-no-revoke', '--uninstall', '--vacuum', '--yes',
+  ])
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]
     if (a.startsWith('--')) {
       flags.push(a)
-      if (rest[i + 1] !== undefined && !rest[i + 1].startsWith('--')) {
+      if (!BOOL_FLAGS.has(a) && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--')) {
         flags.push(rest[i + 1])
         i++
       }
@@ -89,8 +99,11 @@ async function main(argv) {
     const flavor = (pos[0] || '').toLowerCase()
     if (flavor !== 'claude' && flavor !== 'gemini') {
       // stdout 只留给钩子 JSON；用法写 stderr，免得客户端把提示当结果
-      console.error('用法：ctm hook claude | ctm hook gemini（从 stdin 读钩子 JSON，stdout 只写钩子 JSON）')
+      console.error('用法：ctm hook claude（gemini 默认不搬，只放行，不建议配置）')
       return
+    }
+    if (flavor === 'gemini' && process.env.CTM_HOOK_GEMINI_LEGACY_DENY !== '1') {
+      return // Gemini 默认只放行不替换：直接退出，不白跑开库开销
     }
     const chunks = []
     for await (const c of process.stdin) chunks.push(c)
@@ -120,8 +133,12 @@ async function main(argv) {
   }
 
 
-  const store = openStore(dbPath)
-  const { db, hasFts } = store
+  // 惰性打开账本：--help / where / run / env / ca / mitm / preset 等非查询命令不会顺带建/开 SQLite 文件
+  let _store = null
+  const getStore = () => {
+    if (!_store) _store = openStore(dbPath)
+    return _store
+  }
 
   if (!cmd || cmd === 'help' || cmd === '--help') {
     console.log(USAGE.replace('$(db)', dbPath))
@@ -134,13 +151,22 @@ async function main(argv) {
 
   if (cmd === 'run') {
     const { runWrapped } = await import('../lib/launcher.mjs')
-    const opts = {
-      minBlockBytes: Number(arg(rest, '--min-block', 512)),
-      preserveRecent: Number(arg(rest, '--preserve-recent', 6)),
+    // `--` 之前是 ctm 自己的选项，`--` 之后原样交给子命令（以前不剥自己的选项，写在 `--` 前会被当成命令名）
+    const dd = rest.indexOf('--')
+    if (dd < 0 && rest.length > 0 && rest[0].startsWith('--')) {
+      throw new Error('ctm run 要把 ctm 自身选项写在 -- 之前、子命令写在 -- 之后，例如：ctm run --cache-hit-ratio 0.1 -- claude')
     }
+    const ownArgs = dd >= 0 ? rest.slice(0, dd) : []
+    const childArgs = dd >= 0 ? rest.slice(dd + 1) : rest
+    const posNum = (v, d) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d }
+    const opts = {
+      minBlockBytes: posNum(arg(ownArgs, '--min-block', 512), 512),
+      preserveRecent: Number.isFinite(Number(arg(ownArgs, '--preserve-recent', 6))) ? Number(arg(ownArgs, '--preserve-recent', 6)) : 6,
+    }
+    if (ownArgs.includes('--cache-hit-ratio')) opts.cacheHitRatio = Number(arg(ownArgs, '--cache-hit-ratio'))
     // 只有用户真写了 --keep-bytes 才算「显式预算」（会豁免净赚门槛）；默认值交给 DEFAULTS
-    if (rest.includes('--keep-bytes')) opts.keepBytes = Number(arg(rest, '--keep-bytes'))
-    process.exitCode = await runWrapped(rest, { opts, log: console.log })
+    if (ownArgs.includes('--keep-bytes')) opts.keepBytes = Number(arg(ownArgs, '--keep-bytes'))
+    process.exitCode = await runWrapped(childArgs, { opts, log: console.log })
     return
   }
 
@@ -169,11 +195,13 @@ async function main(argv) {
   }
 
   if (cmd === 'proxy') {
+    const store = getStore()
     const port = Number(arg(flags, '--port', 18789))
     const opts = {
       minBlockBytes: Number(arg(flags, '--min-block', 512)),
       preserveRecent: Number(arg(flags, '--preserve-recent', 6)),
     }
+    if (flags.includes('--cache-hit-ratio')) opts.cacheHitRatio = Number(arg(flags, '--cache-hit-ratio'))
     if (flags.includes('--keep-bytes')) opts.keepBytes = Number(arg(flags, '--keep-bytes'))
 
     const biliPort = Number(arg(flags, '--bili-port', 18787))
@@ -349,59 +377,185 @@ async function main(argv) {
   }
 
   if (cmd === 'list') {
+    const { db } = getStore()
     const session = arg(flags, '--session', null)
     const limit = Number(arg(flags, '--limit', 20))
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100000) throw new Error(`--limit 必须是 1~100000 的整数（收到：${arg(flags, '--limit', '')}）`)
     const rows = session
-      ? db.prepare('SELECT id, at, tool, reason, blob_hash, snippet, tombstone FROM ledger WHERE session_id = ? ORDER BY id DESC LIMIT ?').all(session, limit)
-      : db.prepare('SELECT id, at, tool, reason, blob_hash, snippet, tombstone FROM ledger ORDER BY id DESC LIMIT ?').all(limit)
+      ? db.prepare('SELECT id, at, tool, reason, blob_hash, snippet, tombstone, seq, state FROM ledger WHERE session_id = ? ORDER BY id DESC LIMIT ?').all(session, limit)
+      : db.prepare('SELECT id, at, tool, reason, blob_hash, snippet, tombstone, seq, state FROM ledger ORDER BY id DESC LIMIT ?').all(limit)
     for (const r of rows) {
-      console.log(`#${r.id} ${new Date(Number(r.at)).toLocaleString()} ${r.tool || '?'} [${r.reason}] ${String(r.snippet).slice(0, 70)}`)
+      const brief = r.snippet != null && r.snippet !== ''
+        ? String(r.snippet).slice(0, 70)
+        : r.state === 'pruned'
+          ? '（原文已清理，只剩墓碑）'
+          : String(r.tombstone || '').slice(0, 70)
+      console.log(`#${r.id}${r.seq != null ? ` seq=${r.seq}` : ''} ${new Date(Number(r.at)).toLocaleString()} ${r.tool || '?'} [${r.reason}] ${brief}`)
     }
     if (rows.length === 0) console.log('（空）')
     return
   }
 
   if (cmd === 'show') {
-    const id = Number(pos[0])
-    const row = db.prepare('SELECT * FROM ledger WHERE id = ?').get(id)
-    if (!row) throw new Error(`没有 #${id}`)
-    const headArg = arg(flags, '--head', 4000)
-    const head = String(headArg).toLowerCase() === 'all' ? Infinity : Number(headArg)
-    if (!Number.isFinite(head) && head !== Infinity) throw new Error(`--head 不是合法数字：${headArg}（要全文写 --head all）`)
-    console.log(`#${row.id}  ${new Date(Number(row.at)).toLocaleString()}  ${row.tool}`)
+    const { db } = getStore()
+    const seqArg = arg(flags, '--seq', null)
+    const posId = pos[0]
+    if (seqArg !== null && posId !== undefined) throw new Error('位置参数 id 和 --seq 只能给一个（例如：ctm show 123 或 ctm show --seq 45 --session <id>）')
+    let row
+    if (seqArg !== null) {
+      const seq = Number(seqArg)
+      if (!Number.isInteger(seq)) throw new Error(`--seq 不是合法整数：${seqArg}`)
+      const sess = arg(flags, '--session', null)
+      if (sess) {
+        row = db.prepare('SELECT * FROM ledger WHERE session_id = ? AND seq = ? ORDER BY id DESC LIMIT 1').get(sess, seq)
+        if (!row) throw new Error(`会话 ${sess} 里没有 seq=${seq} 的条目`)
+      } else {
+        const matches = db.prepare('SELECT * FROM ledger WHERE seq = ? ORDER BY id DESC LIMIT 5').all(seq)
+        if (matches.length === 0) throw new Error(`没有 seq=${seq} 的条目`)
+        const distinctSessions = new Set(matches.map((r) => r.session_id))
+        if (distinctSessions.size > 1) {
+          throw new Error(`seq=${seq} 在多个会话里都有记录，为避免拿错别的会话，请加 --session 指定（如 --session ${matches[0].session_id}）；也可以直接用编号 ctm show ${matches[0].id}`)
+        }
+        row = matches[0]
+      }
+    } else {
+      if (posId === undefined) throw new Error('要一个编号 id（例如 ctm show 123）或 --seq')
+      const id = Number(posId)
+      if (!Number.isInteger(id) || id < 1) throw new Error(`编号 id 不是合法正整数：${posId}`)
+      row = db.prepare('SELECT * FROM ledger WHERE id = ?').get(id)
+      if (!row) throw new Error(`没有 #${id}`)
+    }
+    const id = row.id
+    const num = (name, dflt) => {
+      const v = arg(flags, name, dflt)
+      if (String(v).toLowerCase() === 'all' || v === Infinity) return Infinity
+      const n = Number(v)
+      if (!Number.isInteger(n) || n < 1) throw new Error(`${name} 必须是 ≥1 的整数，或写 all（收到：${v}）`)
+      return n
+    }
+    const head = num('--head', 4000)
+    const limitRaw = arg(flags, '--limit', null)
+    const window = limitRaw === null ? head : num('--limit', 4000)
+    const offset = Number(arg(flags, '--offset', 0))
+    if (!Number.isInteger(offset) || offset < 0) throw new Error(`--offset 必须是非负整数（收到：${arg(flags, '--offset', '')}）`)
+
+    const printBody = (text, note) => {
+      console.log(note)
+      const from = Math.min(offset, text.length)
+      const part = window === Infinity ? text.slice(from) : text.slice(from, from + window)
+      console.log(part)
+      const nextOffset = from + part.length
+      if (nextOffset < text.length) {
+        console.log(`\n（从第 ${from} 字符起显示 ${part.length} 字符，还剩 ${text.length - nextOffset}；接着看加 --offset ${nextOffset}）`)
+      }
+      if (!flags.includes('--no-hint')) {
+        process.stderr.write(
+          '\n（要喂给模型：把这段作为新消息追加到对话末尾，别改写历史中段——中段一改，从那一块起的缓存全部重算。）\n',
+        )
+      }
+    }
+
+    console.log(`#${row.id}  ${new Date(Number(row.at)).toLocaleString()}  ${row.tool}  seq=${row.seq ?? '-'}`)
     console.log(`会话 ${row.session_id}  turn ${row.turn} step ${row.step}  call ${row.call_id}`)
     console.log(`墓碑 ${row.tombstone}`)
     console.log(`facts ${row.facts}`)
+
+    const { decompress: dec } = await import('../lib/store.mjs')
     const blob = row.blob_hash ? db.prepare('SELECT bytes, raw_size, codec FROM blobs WHERE hash = ?').get(row.blob_hash) : null
-    if (!blob) {
-      const { recoverByHash } = await import('../lib/logs.mjs')
-      const found = row.blob_hash ? recoverByHash({ hash: row.blob_hash }) : null
-      if (found) {
-        console.log(`\n（账本里已被保留期清掉；从会话日志只读取回，未改动任何日志）`)
-        console.log(`来源 ${found.file}\n`)
-        console.log(found.text.slice(0, head))
-        return
-      }
-      console.log(`\n（只证明档：原文已被保留期清掉，会话日志里也没找到，只剩墓碑和 sha256:${String(row.blob_hash).slice(0, 12)}）`)
+
+    // 读取本地全文存档（headtail 的大块或刚恢复的大块全文都存在 archive/<hash>.zst）
+    const readArchive = () => {
+      if (!row.blob_hash) return null
+      try {
+        const fp = archivePathFor(row.blob_hash)
+        if (!fs.existsSync(fp)) return null
+        const txt = zlibDecompress(fs.readFileSync(fp))
+        return sha256(txt) === row.blob_hash ? txt : null
+      } catch { return null }
+    }
+
+    // 1) blobs 里有全文（非 headtail）：直接返回，最省事
+    if (blob && blob.codec !== 'headtail') {
+      db.prepare('UPDATE ledger SET last_read = ? WHERE id = ?').run(Date.now(), id)
+      const text = decompress(blob.bytes)
+      printBody(text, `\n原文 ${blob.raw_size} 字节，从第 ${offset} 字符起显示：\n`)
       return
     }
-    db.prepare('UPDATE ledger SET last_read = ? WHERE id = ?').run(Date.now(), id)
-    const text = decompress(blob.bytes)
-    if (blob.codec === 'headtail') {
-      console.log(`\n原文 ${blob.raw_size} 字节，太大，账本只存了头尾（各 8 KB）：\n`)
-    } else {
-      console.log(`\n原文 ${blob.raw_size} 字节，显示前 ${head} 字符：\n`)
+
+    // 2) 先试本地全文存档（headtail 或已被 prune 但有全文存档的条目都能立刻拿到完整原文，不用扫日志）
+    const arch = readArchive()
+    if (arch !== null) {
+      db.prepare('UPDATE ledger SET last_read = ? WHERE id = ?').run(Date.now(), id)
+      printBody(arch, `\n原文 ${row.blob_hash ? (blob ? blob.raw_size : arch.length) : arch.length} 字节（本地全文存档），从第 ${offset} 字符起显示：\n`)
+      return
     }
-    console.log(text.slice(0, blob.codec === 'headtail' ? text.length : head))
-    if (!flags.includes('--no-hint')) {
-      process.stderr.write(
-        '\n（要喂给模型：把这段作为新消息追加到对话末尾，别改写历史中段——中段一改，从那一块起的缓存全部重算。）\n',
-      )
+
+    // 3) 若 blobs 是 headtail：尝试从会话日志补全文；用户请求的窗口只在头尾内且日志没找到时给头尾
+    if (blob && blob.codec === 'headtail') {
+      let fullFromLog = null
+      try {
+        const { recoverByHash } = await import('../lib/logs.mjs')
+        const found = await recoverByHash({ hash: row.blob_hash, sessionId: row.session_id, logPath: row.log_path || '', budgetMs: 2000 })
+        if (found) fullFromLog = found
+      } catch {}
+      db.prepare('UPDATE ledger SET last_read = ? WHERE id = ?').run(Date.now(), id)
+      if (fullFromLog) {
+        writeArchive(row.blob_hash, fullFromLog.text)
+        printBody(fullFromLog.text, `\n原文 ${blob.raw_size} 字节（已从会话日志取回未截断全文），从第 ${offset} 字符起显示：\n`)
+        return
+      }
+      const htText = decompress(blob.bytes)
+      const note = offset >= htText.length
+        ? `\n原文 ${blob.raw_size} 字节，账本只存了头 8KB 和尾 8KB（你给的 offset ${offset} 已超出头尾内容，中段未被截断存下；来源日志里也没找到全文）：\n`
+        : `\n原文 ${blob.raw_size} 字节，账本只存了头尾（头 8KB + 尾 8KB，中段省略）：\n`
+      printBody(htText, note)
+      return
     }
+
+    // 4) blobs 里没有字节（被 prune）：从会话日志找回完整原文并写回 blobs 缓存
+    const { recoverByHash } = await import('../lib/logs.mjs')
+    const found = row.blob_hash
+      ? await recoverByHash({ hash: row.blob_hash, sessionId: row.session_id, logPath: row.log_path || '' })
+      : null
+    if (found) {
+      try {
+        writeArchive(row.blob_hash, found.text)
+        const payload = preparePayload(found.text)
+        const packed = compress(payload.text).bytes
+        const rawSize = Buffer.byteLength(found.text, 'utf8')
+        db.prepare('INSERT OR IGNORE INTO blobs(hash, bytes, raw_size, codec, refcount, first_seen) VALUES (?,?,?,?,1,?)').run(
+          row.blob_hash, packed, rawSize, payload.codec, Date.now(),
+        )
+        // 若写回的是全文，确保下次直接命中；更新 log_path 为本次真实命中的路径（覆盖失效旧路径），并刷新 last_read/state
+        db.prepare("UPDATE ledger SET state = 'kept', snippet = COALESCE(snippet, ?), facts = COALESCE(facts, '[]'), last_read = ?, log_path = ? WHERE id = ?").run(
+          found.text.replace(/\s+/g, ' ').slice(0, 160), Date.now(), found.file, id,
+        )
+      } catch {}
+      printBody(found.text, `\n（账本里已被保留期清掉；已从会话日志取回全文并写回账本缓存，未改动任何日志）\n来源 ${found.file}${row.harness ? ` · harness ${row.harness}` : ''}\n`)
+      return
+    }
+    console.log(`\n（只证明档：原文已被保留期清掉，会话日志里也没找到，只剩墓碑和 sha256:${String(row.blob_hash).slice(0, 12)}）`)
     return
   }
 
+  function zlibDecompress(buf) {
+    return zlib.zstdDecompressSync(buf, { maxOutputLength: 512 * 1024 * 1024 }).toString('utf8')
+  }
+
+  function writeArchive(hash, text) {
+    try {
+      if (!hash || Buffer.byteLength(text, 'utf8') <= HEADTAIL_BYTES) return
+      const fp = archivePathFor(hash)
+      if (fs.existsSync(fp)) return
+      fs.mkdirSync(path.dirname(fp), { recursive: true })
+      const tmp = fp + '.' + process.pid + '.tmp'
+      fs.writeFileSync(tmp, zlib.zstdCompressSync(Buffer.from(text, 'utf8')))
+      fs.renameSync(tmp, fp)
+    } catch {}
+  }
+
   if (cmd === 'prune') {
+    const { store, db } = { store: getStore(), db: getStore().db }
     const { pruneExpired } = await import('../lib/retention.mjs')
     const opts = {
       fullDays: Number(arg(flags, '--full-days', 7)),
@@ -418,36 +572,39 @@ async function main(argv) {
       console.log(`只预览：账本里现在 ${n} 块原文（${(size / 1048576).toFixed(2)} MB），按今天的参数清掉的是到期且最近没读过的部分。真要清就加 --yes 重跑一次。`)
       return
     }
+    if (!flags.includes('--yes')) {
+      console.log('还没清：确认要清就加 --yes 重跑一次。')
+      return
+    }
     const out = pruneExpired({ store, ...opts })
     console.log(
-      `清理完成：保留 ${out.kept} 块，清掉 ${out.pruned} 块的原文（${(out.freedBytes / 1048576).toFixed(2)} MB），墓碑和哈希都还在`,
+      `清理完成：保留 ${out.kept} 块，清掉 ${out.pruned} 块原文（磁盘释放约 ${(out.freedBytes / 1048576).toFixed(2)} MB，原文体积 ${((out.freedRawBytes || 0) / 1048576).toFixed(2)} MB；孤儿清理 ${out.orphans || 0} 块），墓碑和哈希都还在。不加 --vacuum 时数据库文件大小不变（空页留给后续写入复用）。`,
     )
     if (out.pruned === 0) console.log('（没有到期的：7 天内的、30 天内查过的、以及查过按 3 倍保留的都留着）')
     return
   }
 
   if (cmd === 'search') {
+    const { db, hasFts, hasWordFts } = getStore()
     const kw = pos[0]
     if (!kw) throw new Error('要一个关键词')
     const limit = Number(arg(flags, '--limit', 10))
-    if (!hasFts) {
-      const rows = db.prepare('SELECT id, snippet FROM ledger WHERE snippet LIKE ? ORDER BY id DESC LIMIT ?').all(`%${kw}%`, limit)
-      for (const r of rows) console.log(`#${r.id} ${r.snippet}`)
-      return
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error('--limit 必须是 1~1000 的整数')
+    const { searchLedger } = await import('../lib/search.mjs')
+    const rows = searchLedger(db, kw, { limit, hasFts, hasWordFts })
+    for (const r of rows) {
+      console.log(`#${r.id}${r.seq != null ? ` seq=${r.seq}` : ''} ${r.tool} ${r.tombstone}${r.via ? ` [${r.via}]` : ''}`)
     }
-    const rows = db
-      .prepare('SELECT l.id, l.tool, l.tombstone FROM ledger_fts f JOIN ledger l ON l.id = f.rowid WHERE ledger_fts MATCH ? ORDER BY l.id DESC LIMIT ?')
-      .all(`"${kw}"`, limit)
-    for (const r of rows) console.log(`#${r.id} ${r.tool} ${r.tombstone}`)
     if (rows.length === 0) console.log('（没搜到）')
     return
   }
 
   if (cmd === 'stats') {
+    const { db } = getStore()
     const count = db.prepare('SELECT COUNT(*) AS n FROM ledger').get().n
     const bytes = db.prepare('SELECT COALESCE(SUM(raw_size),0) AS n FROM blobs').get().n
     const compressed = db.prepare('SELECT COALESCE(SUM(LENGTH(bytes)),0) AS n FROM blobs').get().n
-    const sessions = db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n
+    const sessions = db.prepare('SELECT COUNT(DISTINCT session_id) AS n FROM ledger').get().n
     const pruned = db.prepare("SELECT COUNT(*) AS n FROM ledger WHERE state = 'pruned'").get().n
     const headtail = db.prepare("SELECT COUNT(*) AS n FROM blobs WHERE codec = 'headtail'").get().n
     console.log(`账本条目 ${count}｜会话 ${sessions}｜原文 ${(Number(bytes) / 1048576).toFixed(2)} MB → 压缩后 ${(Number(compressed) / 1048576).toFixed(2)} MB`)
