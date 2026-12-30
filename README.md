@@ -1,7 +1,6 @@
-<h1 align="center">context-tomb-stone</h1>
+<h1 align="center">Context Tombstone · context-tomb-stone</h1>
 
 <p align="center"><a href="./README.md">English</a> | <a href="./README.zh-CN.md">中文</a></p>
-
 
 <p align="center">
 <a href="https://claude.com/product/claude-code" title="Claude Code"><img src="https://cdn.simpleicons.org/claude/D97757" height="28" alt="Claude Code"></a>&nbsp;
@@ -12,345 +11,333 @@
 <a href="https://www.deepseek.com" title="DeepSeek Harness"><img src="https://cdn.simpleicons.org/deepseek/5786FE" height="28" alt="DeepSeek Harness"></a>&nbsp;
 </p>
 
-The icons are the harnesses we've verified most carefully — not the limit. Anything that can point a base URL at `ctm proxy`, run `ctm run -- <cmd>`, or has a tool-result hook works too.
+**Artificial meta-memory.** Move the large, already-used tool results out of the context window and leave a one-line tombstone with metadata in their place. The full original goes into a local ledger and can be retrieved byte-for-byte at any time. Nothing is summarized, flattened, or lost — **lossless at the byte level**; it just is not paid for again on every turn.
 
-**An artificial metamemory for coding agents.** Big tool results leave the context window; a one-line tombstone carrying their metadata stays where they were. The originals go to a local ledger and come back byte-for-byte.
-
-No summarising, no truncation, no information loss — **lossless, and simply not paid for on every turn.**
+> **The 1.0.0 main path:** in DeepSeek Harness, `tools/post-execute` automatically replaces qualifying tool results (successful results ≥ 4 KB) with tombstones the moment they finish. `ctm_compact` and the `agent/pre-step` reminder are fallbacks, not the main path. Claude Code uses its native hook; other harnesses use the proxy layer.
 
 ```bash
 npm i -g context-tomb-stone
-ctm proxy            # local proxy on http://127.0.0.1:18789
+ctm proxy            # start a local proxy; base URL http://127.0.0.1:18789
 ```
+
+---
+
+## Contents
+
+- [Quick start](#quick-start)
+- [What it solves](#what-it-solves)
+- [How it works](#how-it-works)
+- [Core mechanisms](#core-mechanisms)
+- [Ways to connect](#ways-to-connect)
+- [Configuration](#configuration)
+- [CLI commands](#cli-commands)
+- [DSH plugin tools](#dsh-plugin-tools)
+- [Tests and measurements](#tests-and-measurements)
+- [Boundaries and known limits](#boundaries-and-known-limits)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
 
 ---
 
 ## Quick start
 
-| You use | One line |
+| What you use | One-line setup |
 | --- | --- |
-| DeepSeek Harness | just install; the DSH plugin swaps tool results ≥ 4 KB for tombstones in place; `ctm_compact` is the manual fallback |
-| Claude Code | add a `ctm hook claude` hook to `settings.json` (snippet below) |
-| Gemini CLI | same, with `ctm hook gemini` |
-| any client with a `baseURL` | `http://127.0.0.1:18789/ctm/https://api.deepseek.com` |
-| sign-in clients (Claude Code, …) | `ctm run -- claude` |
-| system-proxy only | `HTTP(S)_PROXY=http://127.0.0.1:18789` |
+| DeepSeek Harness | `npm i -g context-tomb-stone`; the plugin hooks `tools/post-execute` automatically. Manual fallback: `ctm_compact`; retrieval: `ctm_show` |
+| Claude Code | Add `ctm hook claude` to `settings.json` (see [Native hook](#2-native-hook-claude-code)) |
+| Codex, Gemini CLI, Qwen Code | Use the proxy layer: point `baseURL` at `http://127.0.0.1:18789/ctm/https://<upstream>` |
+| Any client with a `baseURL` setting | Same as above; the key stays in the client's own config and is passed through unchanged |
+| Logged-in clients (Claude Code, etc.) | `ctm run -- claude` (temporary proxy for this command only, cleaned up on exit) |
+| Clients that only support a system proxy | `HTTP(S)_PROXY=http://127.0.0.1:18789` (MITM is on by default, only for allowlisted API hosts) |
 
-Requires **Node 22 or newer** (`engines.node >= 22.16` is already declared in `package.json`; the ledger uses Node's built-in `node:sqlite`, and older releases only fail with a missing-module error).
+Requires **Node 22.16 or newer** (`package.json` declares `engines.node >= 22.16.0`; the ledger uses Node's built-in `node:sqlite`). The DSH plugin requires `dsh >= 0.2.1-rc.3`.
 
-Details in “Seven cases”.
+**Know which authentication shape you have before connecting:**
 
-**Two auth shapes — decide this before you connect.**
+- **Key in the client config:** the client decides the header (`Authorization: Bearer …`, `x-api-key: …`, `api-key: …`, `?key=…`). ctm does not read, store, or rewrite it; it is passed through. Put in a key the upstream actually accepts.
+- **Logged-in session (subscription / OAuth):** there is no key to enter, and the endpoint is hard-coded in the client, so changing `baseURL` cannot reach it. Use `ctm run -- <client>` or a system proxy. A root certificate only answers "do I trust this local proxy"; it has nothing to do with the login itself.
 
-- **The key lives in the client's own config.** Whatever header the client uses — `Authorization: Bearer …`, `x-api-key: …`, `api-key: …`, `?key=…` — is its business. ctm never reads, stores, or rewrites it: headers go through byte-for-byte. Put in a key the upstream actually accepts (your own, or the relay's). If the upstream wants no key but the client insists on one, any placeholder works — ctm does not check it.
-- **Sign-in state (subscription / OAuth).** There is no key to fill and the endpoint is hard-coded, so a `baseURL` swap cannot reach it — use `ctm run -- <client>` (or `HTTP(S)_PROXY=http://127.0.0.1:18789`). The root CA only settles “can I trust this local proxy”; it has nothing to do with the sign-in itself.
-
-> Mixing these two up is the usual reason a 401 gets blamed on the proxy: key mode is case 3, sign-in is case 4.
+> Mixing these two up is the usual reason a 401 gets blamed on the proxy: key mode looks at the `/ctm/` prefix; logged-in mode looks at the launcher / system proxy.
 
 ---
 
-## Why
+## What it solves
 
-In a long task the tokens are not the conversation — they are tool results: `ls`, `grep`, file reads, build logs, test output. Useful on the turn they arrive, then billing you on every turn after that.
+In a long task, the token bill is not mostly conversation — it is tool results: `ls`, `grep`, file reads, build logs, test output. They matter on the turn they arrive, then sit in context and are re-billed as input on every following turn.
 
-Measured on 51 real sessions from this machine:
+**Local data (scan on 2026-12-30):**
 
 | Metric | Value |
 | --- | --- |
-| Total event text | 267 MB |
-| Tool results inside it | 29.4 MB / 16,321 entries (**11%**) |
-| Tool-result bytes that can be moved | **86%** |
-| 45 sessions, comparable sample | **18.01M tokens moved = 0.42%** of cumulative input |
-| Stacked with billion-context | **2.05×** on one session, **+43%** across sessions |
+| Local DSH sessions | 47 |
+| Total message text | 114.6 MB |
+| Of which tool results | 41.1 MB / 35,859 entries (**35.9%**) |
+| Ledger entries / sessions | 9,161 / 14 sessions |
+| Ledger raw size | 19.98 MB → **9.42 MB** compressed |
 
-(The two layers do not overlap: compaction squeezes the dialogue, tombstones move tool output.)
+> The 35.9% is the share of tool results in message text, not the share of tokens saved. The actual saving depends on how much of that text each request still carries.
 
 ---
 
 ## How it works
 
 ```
-client ──(request)──> context-tomb-stone ──(rewritten)──> upstream API
-                              │
-                              ├─ pick: big enough, old enough, over budget
-                              ├─ move: original → local ledger (zstd + sha256 + keywords)
-                              └─ swap: leave one tombstone in place
-                                    [已归档] #42 bash — 原文在账本 · sha256:3f9a2c1b
-                                    关键：listening on 127.0.0.1:18789 / node v24.22.1
+DSH:    tool result → tools/post-execute replaces it in place → written to session surface → next request
+Claude: tool result → PostToolUse hook replaces it → next request
+Proxy:  client request → rewrite tool results in the request body → upstream API
 ```
 
-A tombstone is not an ellipsis: it keeps **the one line that mattered** (port, error code, version, path) so the model can decide whether to call `ctm show 42`.
+A tombstone is not an ellipsis: it carries **the one line that matters on that turn** (port, error code, version, file path), so the model can decide whether to retrieve the full result.
 
-Three invariants:
+**Three invariants:**
 
-1. **Tool results only.** User messages and model replies are untouched.
-2. **The ledger is lossless.** zstd on disk, `ctm show` restores the exact bytes.
-3. **We never write another tool's logs.** Recovery reads them; nothing is modified.
+1. **Only tool results are touched.** User messages, model replies, auth headers, and system prompts stay intact.
+2. **The ledger is lossless.** Originals are stored zstd-compressed; `ctm show` / `ctm_show` restore them byte-for-byte. Blocks over 256 KB also get a full-text archive.
+3. **Client log files are not edited directly.** The proxy layer only edits request bodies; the DSH in-place tombstone changes the session surface (tool results) through the official hook, not by hand-editing log files.
 
-Inside DeepSeek Harness there is an even cleaner layer: don't touch the request at all — rewrite the **session surface** (`surfaceOp: replace`). The original event stays in the stream and remains replayable. That is the `ctm_compact` tool.
+On DSH, the 1.0.0 default is an in-place tombstone via `tools/post-execute`; `ctm_compact` is the manual/fallback path. The proxy layer still only edits the request body; originals in client history remain untouched.
+
+**Three layers, don't mix them:**
+
+| Layer | Entry point | What it changes | Certificate? |
+| --- | --- | --- | --- |
+| Session layer | DSH plugin / Claude hook | Session surface / tool response | No |
+| Forwarding layer | `baseURL` / `/ctm/` prefix | Outgoing request body | No |
+| MITM layer | System proxy / `ctm run` | Request body after terminating TLS for allowlisted hosts | Yes (only to make the client trust the local proxy) |
 
 ---
 
-## How it works, in detail: when to move, how much, what stays, how to get it back
+## Core mechanisms
 
 ### 1. When it moves
 
-Four triggers, all **on demand — no background polling, no periodic scan**:
+| Entry point | Trigger | Notes |
+| --- | --- | --- |
+| **DSH in-place tombstone (main)** | `tools/post-execute` | Replaces a successful tool result ≥ 4 KB right after it finishes, before it is written; skips errors, PTC child calls, and retrieval calls; does not wait for the fold gate |
+| DSH fallback reminder | `agent/pre-step` observer | For cases the main path did not cover or manual cleanup is needed; only reminds after growth, cooldown, and the fold gate; does not edit content |
+| `ctm_compact` | Manual call / after a reminder | Session-layer move; subject to the fold gate; picks blocks by budget and payback |
+| Claude native hook | `PostToolUse` | Replaces the tool response in place in Claude Code; not recommended for other harnesses |
+| Proxy / launcher | When a request arrives | Rewrites the request body at the door; with `--fold-aware`, rides bili's fold |
 
-| When | Who triggers | Notes |
-| :-- | :-- | :-- |
-| Right after a tool returns | native hooks (Claude Code / Gemini CLI) | rewritten once before the client stores it; that turn is recomputed anyway |
-| After the nudge | DSH plugin: the `agent/pre-step` observer speaks once growth reaches 60 KB and cooldown + fold gate pass; the model calls `ctm_compact` | the nudge only speaks; moving is still the model's call |
-| When a request arrives | `ctm proxy` / `ctm run` | rewritten at the door per budget; `--fold-aware` rides billion-context's fold |
-| Manually | `ctm_compact` in DSH | whatever you asked for |
+**The in-place tombstone does not go through the fold gate:** it replaces the result the moment it is produced, saving every subsequent turn. The fold gate applies only to `ctm_compact` and the fallback reminder, so a manual move does not pay a cache penalty that a fold already paid.
 
-When billion-context is around, the session-layer gate allows a move only after its `foldCount` has gone up (one chance refreshed per fold); when bili is absent or cannot report, the gate stands aside and the reminder's own growth step drives. Only **tool results** are ever moved. User messages and model replies are never touched.
-
-### 2. How much moves
+### 2. How much it moves
 
 The budget is per session, not per block:
 
 ```
-keep = clamp(window * 8%, 8 KB, 512 KB)      # fixed 256 KB when the window is unknown
+keep = clamp(window × 8%, 8 KB, 512 KB)        # fall back to a fixed 256 KB if the window is unknown
 ```
 
-- Moves are picked in **efficiency order** (most bytes saved per byte behind it first) and are **one-shot**: a single call takes blocks outside the budget until the gap is covered - the 64 KB cap (`maxMoveBytes`) is gone, so one call clears the backlog instead of paying the prefix break several times;
-- **recent segment only** (`maxAfterBytes`, default 1 MB): blocks whose break-point cost (`after`, everything re-read after them) exceeds this are skipped — a break point too far up costs far more than it saves;
-- the **payback steps** (`paybackSteps`, default 8): cost-based — `(rewrite after break point + card cost) / (net saving × cache-hit price ratio)`; `cacheHitRatio` defaults to 0.1 and `cardBytes` to 160. A set that does not break even within `paybackSteps` does not move; explicit `keepBytes` lifts the limit. **`cacheHitRatio` (cache-hit price / full price ratio) is configurable** via the `ctm_compact` parameter `cacheHitRatio`, CLI `--cache-hit-ratio`, or env `CTM_CACHE_HIT_RATIO` (default 0.1) — cheaper cache hits make moving harder to pay back (e.g. DeepSeek official ~2% = 0.02);
-- the **last 6 tool results never move** — they are what the model is using;
-- single blocks **under 512 bytes stay** (a tombstone would be bigger than the block);
-- obvious progress bars, empty results and one-off runs (`ok`, `done`, pure progress lines) are ordinary blocks too: **no special case** — replacing them breaks the cache just the same, so they follow the same efficiency order, budget and payback-steps gate; once picked they become tombstones in the ledger and are cleaned up later by the ledger's retention rules.
+- **Only look at the recent suffix** (`maxAfterBytes`, default 1 MB): blocks whose breakpoint cost (after, i.e. all content after the block that must be rewritten) exceeds this do not participate — a breakpoint that high costs more to rewrite than it saves.
+- **Payback in steps, using the cost model** (`paybackSteps`, default 8):
 
-### 3. What stays behind
+  ```
+  paybackSteps = (rewriteAfter + cardBytes) / (netSaving × cacheHitRatio)
+  ```
 
-One tombstone line, in place:
+  `cacheHitRatio` defaults to 0.1 and `cardBytes` to 160. Cheaper cache hits make payback harder (e.g. DeepSeek's official hit price is about 2% of full price; configure 0.02). An explicit `keepBytes` is not constrained by this rule.
+- **One-shot move:** there is no 64 KB per-call cap; one call moves all chosen blocks (except the latest 6). The breakpoint is paid once; batching would re-pay cache from an earlier point.
+- **Choose a profitable subset:** it does not zero out the whole group just because the group cannot pay back. It enumerates the earliest breakpoint and tries prefixes in both byte-ascending and byte-descending order, preferring the combination that reaches `need`, overshoots the least, and meets the payback-step requirement.
+- **The latest 6 entries never move** — they are what is still in use.
+- **Blocks under 512 bytes are not moved** (the tombstone would be larger than the block itself).
+- **No garbage-block exception:** obvious progress bars, empty results, and one-off probes (`ok`, `done`, pure progress lines) are ordinary blocks and must pass the same budget and payback thresholds. If chosen, they become tombstones in the ledger like everything else and later follow the ledger retention rules.
 
-```
-[archived] #12  bash · 4.2 KB · sha256:3f9a2c1b
-key: listening on 127.0.0.1:18789 · node v24.22.1
-retrieve: ctm show 12
-```
+For `ctm_compact`, `minChars` (default 512, measured in UTF-8 bytes), `preserveRecent` (default 6), and `keepBytes` (computed from the window if omitted) are configurable. `force: true` bypasses the fold gate and payback threshold. When `moved=0`, the reply explains why: within budget, not profitable, or no candidates.
 
-Tool name + ledger id, original size, content hash (first 12 chars), key lines **copied verbatim** from the original (errors, ports, paths, versions — never paraphrased), and the command that brings it back.
-These lines are the index the model reads; the valuable bits stay visible so the model rarely needs a round-trip. Lines are ranked by priority tier: error messages and non-zero exit codes first, then stack frames (at most 2, distinct files), ports, hard rules, commands, and paths. Wrapper boilerplate lines (`[cwd: …]`, `[exit code: 0]`, `[Notice: …]`, `=== FILE` headers) are never picked; `error` identifiers inside source code (e.g. `catch (error)` or `log("…failed")`) do not count as runtime errors, while non-zero `[exit code: N]` is kept. Near-duplicates collapse to one, and the card joins the top two lines (head-truncated with `…` when long).
+### 3. What is left behind
 
-### 4. What the ledger actually stores
-
-SQLite in WAL mode, two tables:
-
-| Table | Holds |
-| :-- | :-- |
-| `ledger` | one row per moved block: time, session, tool, reason, tombstone text, snippet, `blob_hash`, `state` (`kept` / `pruned`) |
-| `blobs` | the original text, deduplicated by **content hash**: `bytes` (zstd-compressed), `raw_size`, `codec`, refcount |
-
-- originals are stored with **zstd** (`zlib.zstdCompressSync`), typically 3–5× smaller;
-- identical content is stored once (hash dedup), no matter how often it moves;
-- blocks **larger than 256 KB keep only head + tail (8 KB each)** with `codec = headtail` and an "omitted N bytes" marker, so one giant build log cannot bloat the ledger; retrieval says so explicitly.
-
-**"The ledger" is that one sqlite file — not a second database.** Inside it, two tables: `ledger` holds the index and tombstones (one row per moved block), `blobs` holds the payloads (zstd, deduplicated by hash). So "the ledger" and "the sqlite database" are two names for the same thing; the `-wal` / `-shm` files beside it belong to the same database (WAL mode).
-
-Real numbers from one machine after 514 blocks: `ledger` 514 rows, `blobs` 512 payloads (two duplicates were merged), 1.9 MB of raw text compressed to 0.8 MB (**2.43×**), 2.0 MB for the whole file.
-
-### 5. Getting it back, and finding it
+A one-line tombstone with five things:
 
 ```
-ctm list                 recently moved blocks (id, tool, reason, snippet)
-ctm show 12              retrieve the original (zstd decompressed, verbatim)
-ctm show --seq 6789      retrieve by session event seq (--session, --offset/--limit for paging)
-ctm search port          keyword search (trigram + porter FTS5, RRF fusion, CJK-friendly)
+[Archived] #12  bash · 4.2 KB · sha256:3f9a2c1b
+Key: listening on 127.0.0.1:18789 · node v24.22.1
+Retrieve: ctm_show 12
 ```
 
-- `ctm show` refreshes that row's `last_read`, which **feeds the retention policy** — read blocks live longer;
-- search uses SQLite FTS5 with **trigram** tokenizer over tombstone + snippet; on SQLite builds without FTS5 it falls back to `LIKE` instead of failing;
-- retrieval is read-only: no rewriting, only the "last read" timestamp changes.
+1. Tool name + ledger id; 2. Original size; 3. Content hash (first 12 chars); 4. Key lines **copied** from the original (errors, ports, paths, versions — no summarization); 5. Retrieval command. In DSH the tool is `ctm_show`; in the CLI it is `ctm show <id>`, with a `node <absolute-path-to-ctm.mjs> show <id>` fallback.
+
+Key lines are picked by priority tier: error messages / non-zero exit codes > stack frames (up to 2, no repeated file) > ports > hard-rule statements > commands > paths > function signatures. Wrapper template lines (`[cwd: …]`, `[exit code: 0]`, `[Notice: …]`, `=== FILE` frames) are not copied. Code like `catch (error)` or `log("…failed")` inside source lines does not masquerade as a real error. Near-duplicates keep one line; overly long lines are truncated at the start.
+
+### 4. What is actually in the ledger
+
+The ledger is a SQLite database (WAL mode) with two tables:
+
+| Table | Contents |
+| --- | --- |
+| `ledger` | One row per moved block: time, session, tool, reason, tombstone text, snapshot, `blob_hash`, `state` (`kept` / `pruned`) |
+| `blobs` | Originals deduplicated by **content hash**: `bytes` (zstd-compressed binary), `raw_size`, `codec`, reference count |
+
+- Originals are stored with **zstd** (`node:zlib`'s `zstdCompressSync`); typical text compresses to 1/3–1/5.
+- Identical content is stored once (hash dedupe); moving it ten times uses one copy.
+- **Blocks over 256 KB:** `blobs` stores the first and last 8 KB (`codec = headtail`) as the ledger copy, and the full original is written to `<state>/archive/<hash>.zst` (zstd). `ctm show` / `ctm_show` prefer the full archive and fall back to the session log only if the archive is missing. Pruning a blob also removes its archive file.
+
+**"The ledger" is that one SQLite file, not another database.** The adjacent `-wal` / `-shm` files belong to the same database.
+
+### 5. Retrieving and searching
+
+```
+ctm list                 recently moved blocks (id, tool, reason, snapshot, state)
+ctm show 12              retrieve the original by id (zstd decompressed, verbatim; --offset/--limit for ranges)
+ctm show --seq 6789      locate and read by session event seq (--session to scope)
+ctm search port          keyword search (trigram + stemmed FTS5; works for Chinese and English)
+```
+
+- `ctm show` / DSH's `ctm_show` refresh `last_read`, which affects retention. `ctm_show` only changes the ledger, not session history; a pruned row is restored to `kept` when retrieved.
+- Search uses SQLite FTS5 **trigram** tokenization over tombstone text and snapshot. If the SQLite build lacks FTS5, it falls back to `LIKE`. One- or two-character Chinese terms get a literal-match supplement.
+- Retrieval is read-only: it does not alter the original in the ledger, only the "last read" timestamp. To feed it to the model, append it to the end of the conversation; do not insert it back into the middle of history.
 
 ### 6. The 7-day / 30-day cleanup
 
-`ctm prune` applies two levels — age, and whether anyone ever read it:
+`ctm prune` applies two levels based on age and whether anyone has read the entry:
 
-| Age | Original text | Tombstone / hash |
-| :-- | :-- | :-- |
-| ≤ 7 days | kept in full | kept |
-| 7–30 days | kept **only if it was read** | kept |
-| > 30 days | dropped by default; read ones extended by `--pin-factor` (default 3×) | kept |
+| Age | Original | Tombstone / hash |
+| --- | --- | --- |
+| ≤ 7 days | Keep everything | Keep |
+| 7–30 days | **Keep if read; delete if never read** | Keep |
+| > 30 days | Delete by default; read entries get an extension by `--pin-factor` (default 3×) | Keep |
 
-What gets deleted is the `blobs.bytes` payload. The `ledger` row, the tombstone text and the `sha256` **stay forever**, with `state = pruned`.
-So after cleanup you still know *what was here, how big it was, and its hash* — you just need the next section to get the bytes back. `--vacuum` compacts the sqlite file.
+Only the compressed bytes in `blobs.bytes` are deleted. The `ledger` row, tombstone text, and `sha256` are **kept forever**, with `state` set to `pruned`. `--vacuum` also shrinks the SQLite file.
 
-**What the cleanup touches: only the compressed bytes in `blobs`.** Not a single row of `ledger`, tombstone text or `sha256` is deleted.
+- **Age is measured from each row's insertion time `l.at`** — a new row is not dragged down by the `first_seen` of an older shared blob. For rows sharing an original, if any row is recent or has been read, the blob is kept.
+- **"Read" means `ledger.last_read`** — every successful `ctm show` / `ctm_show` refresh it.
+- **Dedupe is shared** — identical content is stored once and may be referenced by several ledger rows. Cleanup deletes that one copy, and all referencing rows become "proof-only"; if any one of them has been read, it counts as read.
+- **After cleanup:** `ctm list` still shows "there was a 4.2 KB bash output here, hash …", and `ctm search` still finds keywords in the tombstone. Only `ctm show` must go through the full archive or the log fallback; if neither finds it, only the tombstone remains.
 
-- **Age is measured from `blobs.first_seen`** — when that content first entered the ledger, not when a particular row was moved;
-- **"was it ever read" comes from `ledger.last_read`** — refreshed every successful `ctm show`;
-- **dedup is shared** — identical content is stored once and may be referenced by several ledger rows; pruning removes that payload and every referencing row becomes proof-only, but if any one of them was read it counts as read;
-- **after cleanup**: `ctm list` still shows "there was a 4.2 KB bash output here, hash …", `ctm search` still matches the tombstone, but `ctm show` falls back to session logs — and if that misses, only the tombstone remains.
+### 7. After the original is gone: archive and session-log fallback
 
-### 7. After the bytes are gone: session-log fallback
+- Blocks over 256 KB are written to `<state>/archive/<hash>.zst` at insertion time; `ctm show` / `ctm_show` read it first.
+- If the archive is also missing: take the row's `sha256`, scan the client's own session logs (20+ clients: Claude Code, Codex, Gemini, Qwen, etc.), parse each JSON line, extract text fields, and compare hashes. On a match it returns **read-only** and notes the source file. It never writes or modifies logs and never puts the original back into the ledger.
+- When it cannot recover, it says so: logs deleted, logs encrypted (e.g. Trae IDE's SQLCipher), or server-only storage (e.g. amp).
 
-The ledger is pruned but you still want that text — look it up by content hash in the **client's own session logs**:
+### 8. Running alongside billion-context
 
-1. take the row's `sha256`, scan the on-disk logs of the 26 supported harnesses (paths in `docs/harness-logs.md`);
-2. parse them line by line as JSON, extract every text field, hash and compare;
-3. on a hit, return it **read-only** and name the source file — the log is never written to, and the text is not pushed back into the ledger.
+**The two tools operate on different objects, so they can run side by side:**
 
-Cases it cannot cover are stated plainly: deleted logs, encrypted logs (e.g. Trae IDE's SQLCipher), or server-only storage (e.g. amp).
+- billion-context (folding) handles **conversation**: user messages, model replies, whole history — using lossy summaries.
+- context-tomb-stone handles only **tool results**: `ls`, `grep`, file reads, build logs — moving the original away and leaving an index in place, **no summarization**.
 
-### 8. Running alongside billion-context, how the proxy chains itself, and the DSH plugin layer
+When stacked, the order is fixed: **tombstone first, fold second**. The tombstone is lossless; move tool originals out first, and there is less for the fold to compress. The reverse order would summarize the tool result first, after which the tombstone could never recover the original.
 
-**They operate on different objects, which is why they can run side by side:**
+**How the proxy chains automatically:**
 
-- billion-context (folding) works on the **conversation**: user messages, model replies, whole stretches of history — lossy summaries;
-- context-tomb-stone works only on **tool results**: `ls`, `grep`, file reads, build logs — the original is moved out and an index line stays in place. **Nothing is summarised.**
+When `ctm proxy` starts, it probes local `127.0.0.1:18787`:
 
-When both are on, the order is fixed: **tombstones first, folding second.** Tombstones are lossless, so moving tool output out first leaves folding less to chew on; do it the other way round and the tool results are already flattened into a summary, and a tombstone cannot get the original back.
+- billion-context is running → upstream becomes `http://127.0.0.1:18787/bili/https://api.deepseek.com`, so the path is `client → ctm:18789 → bili:18787 → upstream API`.
+- Not found → connect directly; tombstone only.
+- `--no-chain` disables automatic chaining; `--bili-port` changes the port; `curl http://127.0.0.1:18789/` shows the current upstream.
 
-**How the proxy chains itself:**
+**Relation to the DSH plugin layer:** they are two entry points to the same decision logic; choose one.
 
-On start, `ctm proxy` probes `127.0.0.1:18787`:
-
-- if billion-context answers, the upstream becomes `http://127.0.0.1:18787/bili/https://api.deepseek.com`, so the path is
-  `client → ctm:18789 → bili:18787 → upstream API`;
-- if not, it forwards straight to the upstream and does tombstones only;
-- `--no-chain` disables auto-chaining, `--bili-port` changes the port, and `curl http://127.0.0.1:18789/` reports the current upstream.
-
-**When it scans:** only when a request arrives — no background thread, no timer. Each request logs one line (blocks moved, bytes saved, session).
-
-**Versus the DSH plugin layer:** same decision logic, different entry points; you need one of them:
-
-| Layer | Entry | When it moves | Network? |
-| :-- | :-- | :-- | :-- |
-| Plugin (preferred) | `ctm_compact` inside DSH | on invocation, by replacing the session surface (`surfaceOp: replace`) | none — never leaves the process |
-| Proxy (fallback) | `ctm proxy` | while the request is in flight | local loopback only |
-
-The plugin layer is cleaner (no network, no certificates, no address rewriting), so DSH uses it first; the proxy is for clients you cannot patch and that have no hooks.
-
-**Compared with billion-context:**
-
-| | billion-context (folding) | context-tomb-stone (tombstones) |
-| :-- | :-- | :-- |
-| Target | conversation: user messages, model replies, history | tool results only |
-| Operation | lossy summary, needs a model to write it | original moved out + tombstone, **no summary** |
-| Applied at | view rewritten at request assembly | session surface (plugin) / request body (proxy) |
-| Retrieval | irreversible | `ctm show <id>`, byte-exact |
-| Cache cost | mid-history edit, must recompute | a break too; the DSH layer rides billion-context's fold |
-| Extra cost | summary tokens | zero model calls, zero tokens |
-| Stacking | runs second | runs first; together: 43% more moved across 45 real sessions |
-
-### 9. In-place tombstoning (DSH default) and the nudge (fallback)
-
-**The primary mechanism in DSH is auto-tomb (`lib/auto-tomb.mjs`)**: on `tools/post-execute`, before a tool result enters the next model turn, any successful result ≥ 4096 bytes is immediately replaced by a tombstone and written to the ledger — zero model decisions, no misses, and it only touches results just produced, never older history.
-
-- Skipped: error results, `block` decisions, `accept` decisions carrying only `value` (no `content`), `ctm_*` tools, and strings that are already tombstones.
-- Turn off: `CTM_AUTO=0`; threshold: `CTM_AUTO_MIN_BYTES` (bytes, default 4096).
-- **No double tombstones & retries**: retrieved originals from `ctm show` are passed straight to the model — two guards cover this: ① `ctm*` tools or commands running `ctm show` (`ctm.mjs show`, full paths, Python list args, etc.) ② output matching the fixed `ctm show` header. Re-reading the exact same output **in the same session** reuses the **same tombstone id** (it does not put the full text back into context or create a new ledger row); a different session reading that text for the first time is still moved normally, never blocked by another session or the proxy layer. Non-zero `ops_bash` exits (trailing `[exit code: N]` / `timed out`) and PTC sub-calls inside `run_code` are left untouched.
-- **Retrieving originals**: every tombstone carries its id and a retrieval hint. Call the built-in **`ctm_show`** tool (`id`, optional `offset`/`limit`) — this works even when `ctm` is not on `PATH`. `ctm_show` never rewrites conversation history; it only records `last_read` in the ledger. Originals over 256 KB also keep a full-text archive so omitted middle sections can be retrieved intact before retention expiry.
-- Only in the DSH plugin; the proxy, hooks and log recovery still move on their own hook points.
-
-**The nudge and `ctm_compact` are the fallback** for manual, budget-driven or fold-boundary cleanup. The nudge never moves anything for you: the DSH plugin also adds one `agent/pre-step` observer. Each step it measures how many bytes of tool results sit in the window, and how many actually moved since the previous nudge (growth accumulates; it resets when the total drops, e.g. after a compaction). It speaks only when all of these hold:
-
-1. **growth**: at least 60 KB (about 17.8k tokens) of new tool output has accumulated since the previous nudge - a fixed step, independent of window size, deliberately below billion-context's own fold floor so the nudge arrives before it folds;
-2. **cooldown**: at least 20 model steps **and** 10 minutes have passed since the previous nudge (counted per session);
-3. **something left to move**: the same picker the mover uses yields a positive set (efficiency order, need met, payback within `paybackSteps`);
-4. **fold gate**: billion-context must be ready for a move — the reminder shares the exact gate with `ctm_compact` and only peeks (it does not spend the chance); it records the fold only when it actually speaks. A near-limit session can bypass this gate.
-
-One override: when tool output already fills **60% or more** of the context window and at least 64 KB is net-gainable, it speaks even if the growth step has not been reached.
-
-When it does speak, it appends a single `<system-reminder>` line to the tail of that step's messages; older reminders in history are left untouched (deleting or editing messages mid-history breaks the cache prefix), and only the new line is appended — a few short lines may stay in history. Whether anything actually moves is still the model's call via `ctm_compact` - the nudge never touches a tool result itself.
-
-- Turn it off: `CTM_REMIND=0`
-- Growth step: `CTM_REMIND_GROWTH_BYTES` (bytes; the old `CTM_REMIND_MIN_BYTES` still works)
-- Cooldown: `CTM_REMIND_COOLDOWN` (steps) and `CTM_REMIND_COOLDOWN_MS` (milliseconds)
-- Forced threshold: `CTM_REMIND_FORCE_PCT` (0-1, default 0.6)
-- Log: `reminder · step=... · grown=...B · movable=...B · total=...B · window=... · pct=...` in `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log`
-
-This observer exists only in the DSH plugin; the proxy, hooks and log recovery do not need it.
-
-### 10. Fold-aware mode (DSH plugin layer on by default; proxy opt-in): move on the turn billion-context folds
-
-Every new tombstone costs one extra cache re-pay, starting at that point in history. billion-context pays the same tax, but in small steps: its fold is triggered by the growth of **new** tokens since the previous fold (a flat 50,000-token step plus a total-size gate of about 22,500), so its re-pay is amortised and the usage curve stays smooth.
-
-Fold-aware mode does not predict folds; it watches the fact: it asks the local billion-context for the live session's `foldCount` and refreshes one move opportunity whenever that count goes up. An early guess is worse than waiting — it opens a seam folding has not paid for, so the gate watches the fact, not an estimated threshold. Tombstones already in the ledger keep being re-applied every turn (stepping them back to raw text would break the cache).
-
-"Riding the fold" means two different things at the two layers:
-
-- **Proxy layer (`ctm proxy --fold-aware`)**: in the same outbound request the tombstone is swapped first and billion-context folds right after — both rewrites land in one request, so upstream pays one cache break. That is genuinely the same seam.
-- **Session layer (DSH plugin, on by default)**: `ctm_compact` edits the session surface, which only goes out with the next request; by the time we see `foldCount` go up, the fold already happened on the previous request. So strictly it is two consecutive breaks — one on the fold turn (already paid anyway), one on the move turn (extra). Not the same seam; but it is one extra break only, after which the same text reuses the same tombstone byte-for-byte and things settle once billion-context folds again.
-
-The DSH plugin layer uses the same ride-the-fold gate, applied to session records instead of request bodies. Before `ctm_compact` swaps anything, the plugin asks the local billion-context at `/__bili/sessions` for the live session (matched strictly by DSH session id; if the id was given and is not in the list, it returns nothing and allows the move rather than borrowing another session's foldCount) and compares today's foldCount with the one it last saw. New tombstones are allowed when that count has gone up since the last move; the reminder peeks at the same gate without spending it (it can say "now is a good time" but cannot consume the chance; only when it actually speaks does it record the fold), while the real `ctm_compact` spends it with `consume=true`. The reminder and the mover keep separate nudgedFold / movedFold markers so they never steal each other's turn. First sight of a session (or a bili restart where the count drops) only sets a baseline — folds that happened before the plugin arrived do not count. If billion-context is not running or does not know the session, the gate steps aside and the move proceeds: the plugin is self-contained, folding is only a ride. Pass `force: true` to bypass the gate, or set `CTM_FOLD_AWARE=0` to disable it.
-
-Once bili has folded, everything before its summary block is already compressed — tombstoning tool results there buys nothing. So with folding present, the tombstone only touches text **after the summary block**: every time `foldCount` grows, that moment is recorded as the fold boundary (`foldBoundary`), and both `ctm_compact` and `pendingChars` only consider tool results after it. Without bili (or before any fold, boundary 0) there is no such filter and standalone mode behaves as before; if bili disappears or no longer knows this session, the stale boundary is cleared too, so older history is not kept out.
-
-- A forced reminder (context nearly full) may fire even while the gate says wait, but the real `ctm_compact` still checks the gate. The reminder text says `force: true` only in that forced-and-blocked case — that bypass costs one extra cache seam, so it is stated, not hidden. When the gate allows, the reminder simply says `ctm_compact`.
-- The proxy's older growth-threshold heuristic is separate; on the DSH plugin path (the recommended one) the fold count is the only trigger.
-- Off by default for the proxy: `ctm proxy --fold-aware`. The plugin gate is on by default but harmless without bili.
-- Knobs: `CTM_FOLD_AWARE=0`, plus `CTM_REMIND_GROWTH_BYTES` / `CTM_REMIND_COOLDOWN` for the standalone reminder step when bili is absent.
-- Log: `fold-gate · allow · ... bili 刚折过第 N 次` / `fold-gate · wait · ...` in `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log`.
-
-## Seven cases
-
-**Separate the three layers first — mixing them up is the usual confusion.**
-
-#### A. Session layer (plugin / hooks): rewrite the conversation inside the client
-
-```
-tool finishes → hook / plugin rewrites the result → it is persisted → request is assembled → model
-                   ↑ once                                        ↑ original goes to the ledger
-```
-
-The DSH plugin rewrites the **session surface** (`surfaceOp: replace`); Claude Code / Gemini CLI rewrite the **tool payload**. No ports, no certificates, no `baseURL` on this path, and the original events stay in the stream — reversible.
-
-#### B. Forwarding layer (`baseURL`): rewrite the outgoing request body at the door
-
-```
-client ──baseURL=http://127.0.0.1:18789──▶ ctm proxy ──▶ real upstream (still https)
-                                              ↑ messages rewritten every turn
-```
-
-The client hands you its address. **Plain http, no certificate.** The client's history keeps the originals; the ledger is a copy; the same bytes reuse the same tombstone every turn.
-
-#### C. MITM layer (system proxy): decrypt at the door, then rewrite
-
-```
-sign-in client ──CONNECT──▶ ctm proxy (allow-listed hosts only) ──▶ real upstream
-                                ↑ only chat-path bodies touched
-```
-
-The client **hardcodes its endpoint and cannot be reconfigured**, so TLS is the only seam. The certificate only makes the client trust the local proxy — it has nothing to do with the sign-in state itself.
-
-> Three things people mix up: swapping `baseURL` is B; installing a root CA is C; rewriting the session surface is A.
-
-The three rewrite layers do different jobs. Pick with this in mind:
-
-| Path | What gets rewritten | How often | Where the original lives |
+| Layer | Entry point | When it moves | Network? |
 | --- | --- | --- | --- |
-| Proxy / base URL | the outgoing request body | **re-rewritten on every pass** (same bytes reuse the same tombstone, so the text is stable and the prefix cache still hits) | in the client's own history; the ledger is a copy |
-| Native hooks | the tool result, before the client persists it | once | ledger only |
-| DSH plugin | the session surface itself | once | ledger only |
+| DSH plugin layer (preferred) | `tools/post-execute` in-place; `ctm_compact` fallback | Right after the tool result / manual call | No; stays in-process |
+| Proxy layer (fallback) | `ctm proxy` | When the request arrives, rewriting the request body | Local loopback |
 
-So the proxy path is **rewriting in transit**, not moving the original away — the original never left the client's history. To bring it back: `ctm show <id>`, then append that text as a **new message at the end**; don't splice it back into the middle of history, or everything from that point has to be re-decoded.
+**Comparison with billion-context:**
 
-One ledger, seven cases. The first five are genuine access paths — which one you get depends on whether the client leaves a seam. Case 6, "recovery", is **not an access path** but a mechanism shared by all of them: it saves no tokens, it only guarantees that moved originals can be fetched back byte-for-byte. Case 7 is clients with no seam yet.
+| Dimension | billion-context (fold) | context-tomb-stone (tombstone) |
+| --- | --- | --- |
+| Object | Conversation: user messages, replies, whole history | Tool results only |
+| Operation | Lossy summary written by a model | Original moved away + tombstone in place, **no summary** |
+| Where | Rewrites the view at request assembly | DSH edits the session surface / proxy edits the request body |
+| Retrieval | Summary is irreversible | `ctm_show` / `ctm show` returns the original verbatim |
+| Cache cost | Rewrites the middle, so recompute | Replacing a block also breaks cache; DSH in-place does not wait for a fold, manual fallback can ride bili's fold |
+| Extra cost | Summary calls consume tokens | Zero model calls, zero tokens |
+| Stacking | Compresses second | Moves first; use both |
 
-| # | Case | Best for | Certs / privileges | Saves tokens | Status |
+### 9. DSH plugin: in-place tombstone (main) and fallback
+
+**The main path is an in-place tombstone (auto-tomb):** the DSH plugin hooks `tools/post-execute`; when a tool result finishes, before the next request, any successful result ≥ 4096 bytes is immediately replaced by a tombstone and written to the ledger — zero model decisions, nothing missed, changing the fresh result rather than history.
+
+- Skips: error results, `block` or `value`-only decisions (without `content`), `ctm_*` tools, and results that are already tombstones.
+- Disable: `CTM_AUTO=0`; threshold: `CTM_AUTO_MIN_BYTES` (bytes, default 4096).
+- **Errors and PTC child calls are skipped:** a non-zero `ops_bash` exit (a standalone `[exit code: N]` / `timed out` / `killed by signal` line at the end) counts as an error and is not moved; `run_code` (PTC) child tool results stay for the outer code and are not moved in place.
+- **No double wrapping and no duplicate originals:** retrieval results go straight to the model — ① `ctm*` tools or commands that call `ctm show` ② output that already has the fixed `ctm show` header. Re-reading the same original in the same session reuses **the same tombstone id** (no extra context, no new ledger row). Across sessions, or text already ledgered by the proxy layer, is moved normally on first appearance in this session.
+- **Retrieving the original:** every tombstone carries an id and retrieval hint. Call the built-in **`ctm_show`** tool (`id`, optional `offset`/`limit`), or run `ctm show <id>` in a shell (if `ctm` is not global, `ctm_show` is the safest). `ctm_show` does not change session history; it only records `last_read` in the ledger. Results over 256 KB have a full archive and can be retrieved in the middle; originals stay until the 7-day expiry, and cleanup deletes only bytes, keeping the hash and tombstone.
+
+**The reminder and `ctm_compact` are fallbacks:** for what the in-place pass did not cover, or when manual organization by budget/fold boundary is needed. The reminder itself never moves anything; it only tells you to move manually. The DSH plugin installs an `agent/pre-step` observer that computes two things each step: the **total** tool-result text in this session, and **how much new text has accumulated since the last reminder** (a running total; when the total drops — e.g. after compaction — it resets). It speaks only when all three conditions hold:
+
+1. **Growth:** new tool text since the last reminder ≥ 60 KB (a fixed step, not scaled to the window);
+2. **Cooldown:** at least 20 model steps **and** at least 10 minutes since the last reminder (tracked per session);
+3. **Something can move:** movable bytes > 0 (same yardstick as moving: efficiency order, enough `need`, group payback).
+
+One exception: when tool text occupies **60% or more** of the context window and at least 64 KB can move, it speaks regardless of growth (it is almost full and cannot wait).
+
+Before speaking it must pass a **tombstone gate**: the reminder and `ctm_compact` share the same bili session state and gate. The reminder only asks (`peek`, not recorded); only when it actually speaks is the fold recorded. If the gate does not allow it, the reminder stays quiet so it does not ask for a move that cannot happen (except the almost-full force path). With bili, the gate allows when `foldCount` has increased (one opportunity after a fold) so it can ride along; without bili, the gate lets it through and the reminder is driven by its own growth step.
+
+When it speaks, it appends one `<system-reminder>` line **to the tail of this turn's message**. Older reminders in history are left exactly as they are (deleting or editing a message in the middle of history breaks the cache prefix); only a new line is appended. **Whether and how much to move is still decided by the model via `ctm_compact`** — the reminder never edits tool results. The almost-full forced reminder may bypass the gate, but an actual move still goes through the fold gate by default: only when "forced reminder + gate not allowing" does the text say to pass `force: true`; when the gate allows, it says `ctm_compact` as usual.
+
+- Disable: `CTM_REMIND=0`
+- Growth step: `CTM_REMIND_GROWTH_BYTES` (bytes; legacy `CTM_REMIND_MIN_BYTES` still works)
+- Cooldown: `CTM_REMIND_COOLDOWN` (model steps) and `CTM_REMIND_COOLDOWN_MS` (ms)
+- Force threshold: `CTM_REMIND_FORCE_PCT` (0–1, default 0.6)
+- Log: `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log` lines like `reminder · step=… · grown=…B · movable=…B · total=…B · window=… · pct=…`
+
+### 10. Fold-aware mode (DSH plugin on by default; proxy needs `--fold-aware`)
+
+Every new tombstone causes one extra prefix-cache recompute from that block onward. billion-context pays the same tax, but in small steps: its fold is triggered by "how many new tokens since the last fold", spreading the recompute.
+
+Fold-aware mode does not predict folds; it looks at facts: query local billion-context for this session's `foldCount`, and whenever it increases, refresh one move opportunity. Guessing is worse than waiting — if you guess early you open your own breakpoint without riding the fold, paying twice. So the gate looks at facts, not an estimated threshold. Tombstones already in the ledger are re-pasted every turn (restoring the original would break cache).
+
+"Riding along" means different things at the two layers:
+
+- **Proxy layer (`ctm proxy --fold-aware`):** in the same outbound request, the tombstone is swapped in and bili folds immediately after — both rewrites land in one request, so the upstream pays one cache break. That is the same breakpoint.
+- **Session layer (DSH plugin, on by default):** `ctm_compact` edits the session surface, which goes out on the next request. By the time we see `foldCount` increase, the fold already happened on the previous turn. Strictly, that is two consecutive breaks — one for the fold (already due), one for the move (extra). Not the same breakpoint, but only one extra turn; after the move, per-turn bytes for the same original are stable, and after bili folds again it stabilizes.
+
+The DSH plugin layer uses the same gate on session records: before `ctm_compact` touches anything, it asks local billion-context's `/__bili/sessions` for this session (strict match by DSH session id; if an id is given and does not match, return empty and allow — never use another session's `foldCount`). It compares today's `foldCount` with the last seen. New tombstones are allowed only after `foldCount` increases. The reminder uses the same gate but does not record (`peek`: it can say "now is a good time" without spending the opportunity; only speaking records the fold), while the real `ctm_compact` consumes it with `consume=true`. Reminder and real moves keep `nudgedFold` / `movedFold` separately, so they do not steal each other's quota. The first time a session is seen (or bili restarts and `foldCount` goes backward), it only establishes a baseline — folds before the plugin arrived do not count. If bili is not running or does not know this session, the gate gets out of the way: the plugin is self-sufficient; folding is only a free ride. `force: true` bypasses the gate, or `CTM_FOLD_AWARE=0` disables it.
+
+After a fold, history before the summary block has already been compressed into a summary — moving tool results before it is pointless. So with folding, tombstones only move originals **after the summary block**: each time `foldCount` increases, the current point is recorded as the fold boundary (`foldBoundary`); `ctm_compact` and `pendingChars` only consider tool results after the boundary. With no bili or no fold (boundary 0), this filter is off and standalone mode works as before. If bili goes away or the session is not in its list, the old boundary is cleared, so it does not keep blocking older history.
+
+- The forced reminder (context almost full) may bypass the gate to speak, but an actual move still checks the gate. Only "forced reminder + gate not allowing" makes the text say `force: true` (that pays another cache break, so it says so explicitly); when the gate allows, it only says `ctm_compact`.
+- The proxy's growth threshold is a separate matter; this DSH plugin path (the recommended one) only looks at fold counts.
+- Proxy is off by default: `ctm proxy --fold-aware`. The plugin gate is on by default and harmless without bili.
+- Switch: `CTM_FOLD_AWARE=0`; without bili, the standalone reminder step uses `CTM_REMIND_GROWTH_BYTES` / `CTM_REMIND_COOLDOWN`.
+- Log: `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log` lines `fold-gate · allow · ... bili 刚折过第 N 次` / `fold-gate · wait · ...`.
+
+---
+
+## Ways to connect
+
+**Separate the three layers first, or they will get mixed up** — they do not change the same thing.
+
+- **A. Session layer (plugin / hook):** edits the "session" inside the client. The DSH plugin edits the **session surface** (`surfaceOp: replace`); Claude Code edits the **tool response**. No network, no port, no certificate, no `baseURL`; the original is still in the session event stream and is reversible.
+- **B. Forwarding layer (`baseURL`):** edits the "outgoing request body" at the door. The client hands over the address; plain HTTP, no certificate needed. Client history always has the original; the ledger is a copy.
+- **C. MITM layer (system proxy):** terminates TLS at the door and then edits. When the client hard-codes the endpoint and gives no config knob, TLS is the only way in. The certificate only makes the client trust the local proxy; **it has nothing to do with "logged-in" itself**.
+
+> Three sentences that often get conflated: changing `baseURL` is B; installing a root certificate is C; editing the session surface is A.
+
+Of the seven cases, three really rewrite, and they differ:
+
+| Path | Layer edited | How often | Where the original lives |
+| --- | --- | --- | --- |
+| Proxy / baseURL | The outgoing request body | **Rewritten on every request** (same original reuses the same tombstone, so bytes are stable and cache still hits) | In the client's own history; the ledger is a copy |
+| Native hook | Tool response, before the client writes it | Once | Ledger only |
+| DSH plugin | Session surface itself | Once | Ledger only |
+
+One ledger, seven cases. The first five are real ways to connect; case 6 "retrieval" is **not a way to connect** — it is a mechanism shared by all of them; case 7 is clients that currently have no seam.
+
+| # | Case | Best for | Certificate/permission | Saves tokens | Status |
 | --- | --- | --- | --- | --- | --- |
-| 1 | DSH in-process plugin (`tools/post-execute` hook auto-tombstoning + `ctm_compact` fallback) | DeepSeek Harness | none | yes | shipped |
-| 2 | Native hooks `ctm hook` | Claude Code, Gemini CLI | none | yes | implemented, self-tested |
-| 3 | `/ctm/` prefix | any key-mode client with `baseURL` | none | yes | tested |
-| 4 | Launcher `ctm run` | sign-in clients | root CA auto-installed | yes | tested |
-| 5 | Client / system proxy | anything honouring `HTTP(S)_PROXY` | same | yes | tested |
-| 6 | Log recovery `ctm list/show` | everything | none | **no** — it only fetches the original back | shipped |
-| 7 | No seam | Zed, Cursor, Trae IDE, amp | — | no | limited |
+| 1 | DSH in-process plugin (`tools/post-execute` automatic + `ctm_compact` fallback) | DeepSeek Harness | None | Yes | Released |
+| 2 | Native hook `ctm hook claude` | Claude Code | None | Yes | Tested |
+| 3 | `/ctm/` prefix | Any key-mode client with a `baseURL` setting | None | Yes | Tested |
+| 4 | Launcher `ctm run` | Logged-in clients | Auto-installs root cert | Yes | Tested |
+| 5 | Client/system proxy | Clients that read `HTTP(S)_PROXY` | Same | Yes | Tested |
+| 6 | Retrieval / log fallback `ctm list/show` | All (including clients whose logs cannot be read) | None | **No**, only retrieves the original | Released |
+| 7 | No seam | Zed, Cursor, Trae IDE, amp | — | No | Limited |
 
-### 1. DeepSeek Harness (plugin)
+### 1. DeepSeek Harness (plugin, recommended)
 
 ```bash
 npm i -g context-tomb-stone
 ```
 
-DSH freezes the assembled request, so a plugin cannot rewrite it; what it can rewrite is the session record. `ctm_compact` replaces tool results with tombstones via `surfaceOp: replace`, leaving the original events in the stream.
+After installation the plugin attaches to `tools/post-execute`: successful tool results ≥ 4 KB are immediately replaced by tombstones and written to the ledger; no model action needed. Manual fallback remains `ctm_compact` (or `ctm show <id>` / `ctm_show` to retrieve the original).
 
-### 2. Native hooks (Claude Code)
+### 2. Native hook (Claude Code)
 
-Only **Claude Code** is recommended for native-hook mode. Add this to `settings.json` (`ctm` on PATH, or point `command` at `node <path>/bin/ctm.mjs hook claude`):
+Only **Claude Code** is recommended for the native hook. Put this in Claude Code's `settings.json` (`ctm` must be in PATH; alternatively write `node <repo-or-global-path>/bin/ctm.mjs hook claude`):
 
 ```json
 {
@@ -362,199 +349,224 @@ Only **Claude Code** is recommended for native-hook mode. Add this to `settings.
 }
 ```
 
-It shares the exact decision rules of DSH in-process tombstoning (`lib/tomb-core.mjs`):
+It shares the same decision rules with DSH's in-place tombstone (`lib/tomb-core.mjs`):
 
-- Returns `hookSpecificOutput.updatedToolOutput` in the tool’s original shape: strings become the tombstone; objects (e.g. `{stdout,stderr,interrupted,...}` for Bash) have their longest text field replaced; `content[]` arrays have only the largest text block replaced (images and other blocks stay intact). The tombstone ends with the `ctm show <id>` recovery hint.
-- Default minimum size is 4 KB (`CTM_AUTO_MIN_BYTES`, UTF-8 bytes). Non-zero exit codes or error results are left alone. `ctm show` commands and `ctm show` output headers pass through without being re-wrapped. Re-reading identical text in the same session is replaced with the same existing tombstone id instead of keeping a second copy of the full output.
-- Set `CTM_HOOK=0` (or `CTM_AUTO=0`) to turn hook tombstoning off.
+- Returns `hookSpecificOutput.updatedToolOutput` while preserving the tool's original output shape: strings become tombstones; objects (e.g. Bash `{stdout,stderr,interrupted,...}`) only replace the longest text field; `content[]` arrays replace qualifying text blocks in place (possibly several), leaving images and other non-text blocks in place. A `ctm show <id>` retrieval hint is appended.
+- Default minimum 4 KB (`CTM_AUTO_MIN_BYTES`, UTF-8 bytes); non-zero exit codes and error results are not moved; `ctm show` commands, `ctm show` output headers, and existing tombstones are not double-wrapped; re-reading the same original in a session reuses the same tombstone id instead of putting the original back.
+- `CTM_HOOK=0` (or `CTM_AUTO=0`) disables hook moving.
 
 **Why other harnesses are not listed here:**
 
-- **Gemini CLI** `AfterTool` cannot replace tool output: `decision:"deny"` turns the result into `Tool result blocked: …` with an execution error (a fake failure), keeping the original text in context. `ctm hook gemini` therefore **passes through by default** — do not configure it.
-- **Codex** `PostToolUse` rejects `updatedMCPToolOutput` with `unsupported updatedMCPToolOutput`; **Qwen Code** `PostToolUseHookOutput` has no replacement field. Use proxy modes 3–5 for these.
+- **Gemini CLI**'s `AfterTool` cannot replace the tool result: even if the hook outputs `decision:"deny"`, Gemini only replaces the result with `Tool result blocked: …` and marks execution as failed (a false error), while the original stays in context. `ctm hook gemini` therefore **passes through by default (empty output)**; do not configure it for Gemini.
+- **Codex**'s `PostToolUse` dispatcher reports `unsupported updatedMCPToolOutput` for `updatedMCPToolOutput`; **Qwen Code**'s `PostToolUseHookOutput` has no replacement field. Use proxy-layer methods 3–5 for these two.
 
-Unknown shapes, malformed input, an unwritable ledger — **always pass through, exit code 0**. A tombstone never breaks a client.
+Unknown shapes, parse failures, or an unopenable ledger — **always pass through unchanged with exit code 0**; never make the client error because of a tombstone.
 
-> Honest note: replacing a result right after it lands is a mid-history edit, so that turn pays one cache recompute. Real savings, not zero cost.
+> Note: replacing a tool result in place the moment it lands is itself a change to the middle of history, so that turn triggers one cache recompute. What it saves is every subsequent turn not re-reading the large original — not zero cost.
 
 ### 3. `/ctm/` prefix (key mode)
 
 ```bash
+# Anthropic style
 ANTHROPIC_BASE_URL=http://127.0.0.1:18789/ctm/https://api.anthropic.com
+# OpenAI compatible
 OPENAI_BASE_URL=http://127.0.0.1:18789/ctm/https://api.deepseek.com
 ```
 
-`ctm preset claude|codex|gemini|qwen|opencode|aider|cursor` prints the right snippet.
+`ctm preset claude|codex|gemini|qwen|opencode|aider|cursor` prints the exact snippet for that client.
 
-Key mode means the client brings its own key and ctm forwards it untouched; the two variables above change the address only — ctm neither rewrites nor checks the key. Sign-in clients have no key to fill: see case 4.
+"Key mode" means the client brings its own key and ctm passes it through; the two lines above only change the address and do not read or validate the key. Logged-in clients have no key to enter; see case 4.
 
-### 4. Launcher (sign-in clients)
+### 4. Launcher (logged-in clients)
 
 ```bash
 ctm run -- claude
 ```
 
-Spins an ephemeral port, hands `HTTP(S)_PROXY` and the CA env vars to that command only, cleans up on exit. `fetch('https://api.deepseek.com/v1/models')` through it returns a real 401 — proof the traffic really goes upstream.
+Starts a temporary proxy on a random port, sets `HTTP(S)_PROXY` and certificate variables only for that command, and cleans up on exit. DeepSeek's `/v1/models` through it returns a real 401 — confirming the request really goes through the upstream, not a fake success.
 
-A sign-in client has no API key at all — it authenticates with its own session token against a hard-coded endpoint, so `baseURL` cannot reach it and TLS is the only seam. The certificate settles trust in the local proxy, not the sign-in.
+Logged-in clients have no API key — authentication is their own session token, and the endpoint is hard-coded, so `baseURL` cannot reach it. TLS is the only seam. The certificate only makes the client trust the local proxy; it neither solves nor needs to solve login.
 
-### 5. Client / system proxy (MITM)
+### 5. Client/system proxy (MITM)
 
 ```bash
-ctm proxy                      # MITM on by default, allow-listed hosts only
-ctm proxy --no-mitm            # baseURL-only mode, no TLS interception
-ctm proxy --mitm-hosts api.my-relay.example      # add a relay (defaults stay)
-ctm proxy --mitm-hosts x.example --mitm-hosts-only   # only this one
-ctm ca                         # CA path, fingerprint, trust state
-ctm ca --install               # trust for this user (also clears the blocklist)
-ctm mitm                       # show the blocklist (handshake failures, in tunnel)
-ctm mitm --forget api.x.example  # retry this host right now
-ctm env --combined             # own root + system roots, for replace-style variables
-ctm env                        # NODE_EXTRA_CA_CERTS (append-style, safe)
+ctm proxy                      # MITM on by default, only allowlisted hosts
+ctm proxy --no-mitm            # baseURL forwarding only, no TLS termination
+ctm proxy --mitm-hosts api.my-relay.example   # append a relay (built-ins stay)
+ctm proxy --mitm-hosts x.example --mitm-hosts-only  # only this one, no built-ins
+ctm ca                         # root certificate path, fingerprint, trust status
+ctm ca --install               # install into the current-user trust store (also clears the blocklist)
+ctm mitm                       # view blocklist (hosts that failed handshake and are tunneled)
+ctm mitm --forget api.x.example  # retry this host immediately
+ctm env --combined             # combined root = local root + system root, for replacement-style variables
+ctm env                        # Node NODE_EXTRA_CA_CERTS form (append-style, safe)
 ```
 
-**Hosts**: eight built in (DeepSeek / OpenAI / Anthropic / Google / OpenRouter / DashScope / Zhipu / Moonshot). `--mitm-hosts` **adds**, it does not replace; use `--mitm-hosts-only` to replace. When you use the `/ctm/` prefix, the real host you typed is remembered in `mitm-hosts.json`.
+**Host list:** 8 built-in (DeepSeek / OpenAI / Anthropic / Google / OpenRouter / Bailian / Zhipu / Moonshot). `--mitm-hosts` **appends**, it does not replace; use `--mitm-hosts-only` to replace. With the `/ctm/` prefix, a real host written in the URL is remembered (`mitm-hosts.json`) and need not be repeated.
 
-**Trust**: the root CA stays in the local state dir, never uploaded. Two ways in: the user trust store (affects every program, `ctm ca --uninstall` to revert), or `ctm run` scoped to one child process. `SSL_CERT_FILE` / `CURL_CA_BUNDLE` are **replace-style** — point them at the combined bundle (`ctm env --combined`); `NODE_EXTRA_CA_CERTS` is append-style, a single root is fine.
+**Trust:** the root certificate stays in the local state directory; nothing is uploaded. Two paths — install into the user store (affects all programs; `ctm ca --uninstall` removes it), or `ctm run` sets variables only for the child process. Note that `SSL_CERT_FILE` / `CURL_CA_BUNDLE` are **replacement-style** and must point at the combined bundle (`ctm env --combined`); `NODE_EXTRA_CA_CERTS` is append-style and takes a single root.
 
-**Failure**: if the client does not trust the CA, the host is tunnelled and retried after **15 / 30 / 60 minutes**, backing off (cleared immediately once the CA is trusted or `ctm ca --install` succeeds). Every failure logs the two commands you need — no doc hunt.
+**Failures:** when the client does not trust the certificate, that host enters the blocklist and is tunneled, retried after **15 / 30 / 60 minutes** (capped backoff). Installing the certificate or a successful `ctm ca --install` clears the blocklist immediately. Each failure logs the two commands "install certificate / `ctm mitm --forget`"; no need to dig through docs.
 
-**Only chat is touched**: even for an allowed host, only `chat/completions`, `v1/messages`, `v1/responses`, `generateContent` bodies are rewritten; an allowed host on an unknown path logs `decrypted but outside the rewrite range` instead of failing silently.
+**Chat only:** even on an allowlisted host, only `chat/completions`, `v1/messages`, `v1/responses`, and `generateContent` bodies are rewritten. A host that is allowlisted but on an unknown path logs `已解开但不在改写范围` and passes through; it does not stay silent.
 
-### 6. Log recovery
+### 6. Retrieval / log fallback
 
-`ctm list` / `ctm show <id>` / `ctm search <term>` always brings the original back. It can also recover originals from other harnesses’ session logs by hash (Claude Code, Codex, Gemini, Qwen and 20+ more) — **but this layer never saves a token already sent.** It is the insurance after the move, not a way to save.
+`ctm list` / `ctm show <id>` / `ctm search <term>`: the original is always retrievable. It can also recover originals by hash from other harnesses' session logs (20+ clients including Claude Code, Codex, Gemini, Qwen) — **but this layer saves no tokens that were already sent**; it is only the insurance that "after moving, it can still be retrieved".
 
 ### 7. No seam
 
-Zed, Cursor, Trae IDE and amp have no rewrite hook and no stable baseURL seam. We say “limited” instead of pretending.
+Zed, Cursor, Trae IDE, and amp currently have no rewritable seam and no stable baseURL hook. We do not pretend to support them; they are listed as "Limited" in the README.
 
 ---
 
-### Verified: five harnesses re-run (2026-12-18)
+## Configuration
 
-`npm test` passes 22 scripts / 99 assertions. Then each of the five goes into Docker (`node:22-bookworm`), pointed at a fake upstream, for one "tool output → next request" round — all via the `/ctm/` prefix → `ctm proxy`:
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--keep-bytes` | Proxy/launcher: 256 KB (262,144 bytes) if not passed; DSH plugin: computed from window | How many bytes of tool results to keep in the whole session |
+| `--min-block` | 512 B | Minimum size for a single block to be worth moving |
+| `--preserve-recent` | 6 | Never move the latest 6 tool results (usually still in use) |
+| `--cache-hit-ratio` | 0.1 | Cache-hit price as a fraction of full price (0–1; smaller = harder to pay back) |
+| `--fold-aware` | Off (proxy only) | Ride billion-context's fold; DSH plugin default on |
+| `--mitm-hosts a,b` | Empty | **Append** hosts to TLS-terminate (8 built-ins remain) |
+| `--mitm-hosts-only` | Off | Use only `--mitm-hosts`, not built-ins |
+| `--mitm-all` | Off | TLS-terminate every host (debug only; do not leave on) |
 
-| Client | Requests | Request sizes | Tombstone shows up in |
+Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so 256 KB ≈ 86k tokens ≈ 8.6% of a 1M window.
+
+Common environment variables:
+
+| Variable | Effect |
+| --- | --- |
+| `CTM_HOME` | Override ledger/state directory (default `%LOCALAPPDATA%\context-tomb-stone`; macOS `~/.local/state`) |
+| `CTM_AUTO=0` | Disable DSH in-place tombstone / Claude hook moving |
+| `CTM_AUTO_MIN_BYTES` | Minimum bytes for in-place tombstone (default 4096) |
+| `CTM_REMIND=0` | Disable DSH fallback reminder |
+| `CTM_REMIND_GROWTH_BYTES` | Reminder growth step (default 60000) |
+| `CTM_FOLD_AWARE=0` | Disable DSH fold-aware gate |
+| `CTM_CACHE_HIT_RATIO` | Cache-hit price ratio (default 0.1) |
+| `CTM_BILI_URL` / `CTM_BILI_PORT` | Override billion-context address (default `127.0.0.1:18787`) |
+
+---
+
+## CLI commands
+
+There are 13 `ctm` commands; DSH also exposes 5 plugin tools, so you do not need a terminal.
+
+| Command | What it does | Common options |
+| --- | --- | --- |
+| `ctm proxy` | Main program: starts a local request-side proxy, replaces large already-used tool results with tombstones, forwards the rest unchanged; auto-chains to billion-context on 18787 if detected | `--upstream` `--port 18789` `--keep-bytes` `--min-block` `--preserve-recent` `--cache-hit-ratio` `--fold-aware` `--no-mitm` `--no-ca-install` `--no-chain` `--bili-port` `--mitm-hosts` |
+| `ctm run -- <command>` | Launcher: starts a temporary random-port proxy and sets proxy/certificate variables only for this command; cleans up on exit. For logged-in clients; does not touch the system environment | Everything after `--` is passed to the child |
+| `ctm preset <name>` | Print the baseURL snippet for each client | claude / codex / gemini / qwen / opencode / aider / cursor |
+| `ctm hook <claude\|gemini>` | Native hook mode: reads hook JSON from stdin, writes only the rewritten result to stdout; on parse failure or unopenable ledger it passes through quietly and never drops the client's tool result. `gemini` is kept for compatibility but passes through by default; do not configure it | `claude` / `gemini` |
+| `ctm ca [--install\|--uninstall]` | Root certificate: without arguments, show path, fingerprint, trust status; install/remove in the current-user trust store (successful install clears the MITM blocklist) | `--install` `--uninstall` |
+| `ctm mitm [--forget <host>\|--clear]` | View/change the MITM blocklist: hosts whose handshake failed and when they retry; `--forget` retries now, `--clear` clears all | `--forget` `--clear` |
+| `ctm env [--combined]` | Print certificate variables for clients; `--combined` builds a combined bundle (local root + system root) for replacement-style variables such as `SSL_CERT_FILE`; `--refresh` re-exports | `--combined` `--refresh` |
+| `ctm list` | Recently moved blocks: id, time, tool, reason, first 70 chars of snapshot, state | `--session` `--limit 20` |
+| `ctm show <id>` | Retrieve the original by id, decompressed and printed verbatim; supports paging and seq lookup | `--head 4000` `--offset N` `--limit N\|all` `--seq` `--session` |
+| `ctm search <term>` | Search originals: FTS5 trigram index first, LIKE fallback; short Chinese terms get a literal supplement | `--limit 10` |
+| `ctm prune` | Retention cleanup: delete only compressed bytes in blobs and the matching archive; tombstones and indexes are kept forever | `--full-days 7` `--keep-days 30` `--pin-factor 3` `--vacuum` |
+| `ctm stats` | Ledger totals: entries, raw bytes, pruned bytes, saved bytes | — |
+| `ctm where` | Data directory, ledger path, whether files exist | — |
+
+---
+
+## DSH plugin tools
+
+DSH registers five tools: `ctm_compact` edits the session, `ctm_show` retrieves the original (only updates ledger `last_read`, not the session), and the other three remotely control "that proxy outside" from DSH — unrelated to the session layer. Do not mix them up.
+
+**Session layer (edit context / retrieve original)**
+
+| Tool | What it does |
+| --- | --- |
+| `ctm_compact` | Session-layer move (fallback): moves qualifying tool results in one shot by payback steps, replacing them with tombstones and writing originals to the ledger. `minChars` (bytes) / `preserveRecent` (entries) are adjustable; `keepBytes` (bytes) is computed from the window if omitted (window × 8%, clamped 8 KB–512 KB). **No network, no certificate, no baseURL**; subject to the fold gate |
+| `ctm_show` | Retrieve a tombstone original by `id` (supports `offset`/`limit` paging); does not change session history, only records `last_read` in the ledger; a pruned row is restored to `kept` when retrieved |
+
+**Proxy remote control (start/stop the external process; does not edit the session)**
+
+| Tool | What it does |
+| --- | --- |
+| `ctm_status` | Whether `ctm proxy` is running, its port and upstream, how many blocks the ledger has moved |
+| `ctm_start` | Start `ctm proxy` locally: upstream is the real API URL (e.g. `https://api.deepseek.com`), port defaults to 18789; only affects clients pointed at it, not DSH's own session |
+| `ctm_stop` | Stop the proxy; ledger and tombstones are untouched, it just stops accepting new requests |
+
+In one sentence: **`tools/post-execute` in-place tombstone is DSH's main path; `ctm_compact` edits the session as fallback; `ctm_show` retrieves originals; the other three are at the proxy layer.**
+
+---
+
+## Tests and measurements
+
+### `npm test`
+
+`npm test` currently covers **31 scripts** (see `package.json`, including three audit regression suites, FTS, retention, auto-tombstone, native hook, fold gate, payback model, etc.). The full run on 2026-12-30 exited **0**.
+
+### Five-harness verification (2026-12-18)
+
+Each of five clients ran in Docker (`node:22-bookworm`) against a fake upstream for one "tool output → next request" round, checking that a tombstone actually appears in context (all five used the `/ctm/` prefix → `ctm proxy`):
+
+| Client | Requests | Request body size | Tombstone appears in |
 | --- | --- | --- | --- |
-| Claude Code | 2 | 87,478 → 87,938 B | round 2 `tool_result.content` |
-| Codex CLI | 2 | 40,452 → 40,941 B | round 2 `function_call_output.output` |
-| Gemini CLI | 2 | 46,923 → 47,508 B | round 2 `functionResponse.response.output` |
-| Qwen Code | 4 (first is 0 B) | 0 → 49,502 → 49,953 → 26,835 B | rounds 3 and 4, `content[].text` |
-| opencode | 4 (first is 0 B) | 0 → 2,467 → 29,925 → 30,375 B | round 4 `content` |
-| DeepSeek Harness | real machine | 496 entries / ~465k tokens in one session | native plugin `ctm_compact` |
+| Claude Code | 2 | 87,478 → 87,938 B | Turn 2 `tool_result.content` |
+| Codex CLI | 2 | 40,452 → 40,941 B | Turn 2 `function_call_output.output` |
+| Gemini CLI | 2 | 46,923 → 47,508 B | Turn 2 `functionResponse.response.output` |
+| Qwen Code | 4 (first 0 B) | 0 → 49,502 → 49,953 → 26,835 B | Turns 3, 4 `content[].text` |
+| opencode | 4 (first 0 B) | 0 → 2,467 → 29,925 → 30,375 B | Turn 4 `content` |
 
-All five exited 0; the proxy and fake-upstream logs have zero errors.
+All five exited 0; zero errors in proxy and fake-upstream logs.
+
+**DeepSeek Harness, real machine:** the local ledger has 9,161 entries across 14 sessions; `ctm_compact`, `ctm_show`, in-place tombstones, and the fold gate have all run for real in this session.
 
 <details>
-<summary>First run (2026-12-05, hooks / baseURL mixed)</summary>
+<summary>First test, 2026-12-05 (hook / baseURL mixed)</summary>
 
-| Client | Wiring | Result |
+| Client | Connection | Result |
 | --- | --- | --- |
-| Claude Code | hook (`PostToolUse`) | 104.3 KB tool output → 87.9 KB request body, `tool_result` carries the tombstone |
-| Codex CLI 0.174 | baseURL (Responses) | `function_call_output` 12 KB → 157-char tombstone |
-| Gemini CLI | hook (`AfterTool`) / baseURL | 63.8 KB → 47.5 KB, `functionResponse.response.output` replaced |
-| Qwen Code | baseURL (chat completions) | one block per round, tombstone inside `content: [{type:'text'}]` |
-| opencode | baseURL (chat completions) | 30.5 KB request carries a tombstone |
-| DeepSeek Harness | native plugin | desktop app, not in the container; verified on this machine (496 entries / ~465k tokens in one session) |
+| Claude Code | Hook (`PostToolUse`) | 104.3 KB tool result → 87.9 KB request; `tool_result` contains a tombstone |
+| Codex CLI 0.174 | baseURL (Responses) | `function_call_output` 12 KB → 157-character tombstone |
+| Gemini CLI | Hook (`AfterTool`) / baseURL | 63.8 KB → 47.5 KB; `functionResponse.response.output` replaced |
+| Qwen Code | baseURL (chat completions) | One block moved per round; tombstone in `content: [{type:'text'}]` |
+| opencode | baseURL (chat completions) | 30.5 KB request contains a tombstone |
 
 </details>
 
-## Parameters
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| `--keep-bytes` | 256 KB (262,144 bytes) for the proxy/launcher; the DSH plugin derives it from the window when omitted | how many bytes of tool output to keep per session |
-| `--min-block` | 512 B | smallest single block worth moving |
-| `--preserve-recent` | 6 results | keep the newest 6 results untouched |
-| `--mitm-hosts a,b` | empty | **add** hosts to decrypt (the 8 defaults stay) |
-| `--mitm-hosts-only` | off | only host list from `--mitm-hosts` |
-| `--mitm-all` | off | decrypt every host (debugging only) |
-
-Budget rule: `keep = clamp(8 KB, 8% × window, 512 KB)`. 1 KB ≈ 335 tokens, so 256 KB ≈ 86K tokens ≈ 8.6% of a 1M window.
-
 ---
 
-## Many harnesses / agents on one machine
+## Boundaries and known limits
 
-- **One shared ledger by default** — same user, same machine: `%LOCALAPPDATA%\context-tomb-stone\ledger.sqlite` (macOS: `~/.local/state`, override with `CTM_HOME`). Reason: an original must be retrievable by *any* tool, and per-tool databases break that.
-- **Concurrency safe**: WAL + `busy_timeout=5000`; 20 hook processes writing at once → 20/20 success.
-- **No cross-talk**: every row carries `session_id` (`claude-hook`, `gemini-hook`, the real DSH session, or the proxy’s `x-ctm-session` / `metadata.user_id`).
-- **One port, one listener**: a second `ctm proxy` on the same port fails with a human message. Sharing one proxy is the normal mode (stateless; 12 concurrent clients → 12/12 ok, 12 correctly attributed rows). For hard isolation, give each agent `ctm run` (ephemeral port).
+- **Does not hand-edit any harness session log:** not a byte of on-disk client logs is edited by hand (log fallback is read-only). The DSH in-place tombstone changes the session surface (tool results) through the official hook, not by writing log files.
+- **Does not change authentication semantics:** only tool results in chat requests are rewritten; auth headers and refresh request bodies are passed through. With MITM on, logged-in traffic does pass **through** the proxy (that is the point of covering it), but auth requests are not rewritten and it does not rely on modifying authentication. Do not point all default inference addresses at the proxy via global environment variables — that would carry authentication along too.
+- **No network:** ledger, certificates, and fingerprints are all local; the proxy only forwards to the upstream you configure.
+- **MITM on by default, allowlist only:** covering logged-in clients requires terminating TLS, but only for allowlisted hosts (8 built-ins; `--mitm-hosts` appends, `--mitm-hosts-only` replaces). Everything else is tunneled unchanged. The root certificate goes only into the current-user trust store; `--no-mitm` / `--no-ca-install` disable it.
+- **The list is dynamic but does not guess:** a real host written in a `/ctm/` URL is remembered (`mitm-hosts.json`); otherwise it does not scan client configs or decrypt everything.
+- **Failures self-heal:** a host whose handshake fails enters the blocklist and is tunneled, retrying after 15 / 30 / 60 minutes (capped). Installing the certificate or a successful `ctm ca --install` clears the blocklist. `ctm mitm` shows it; `--forget <host>` retries now. Every failure prints copyable next steps.
+- **Chat paths only:** even on an allowlisted host, only `chat/completions`, `v1/messages`, `v1/responses`, and `generateContent` bodies are rewritten; other paths pass through, and an allowlisted host on an unknown path logs a line instead of staying silent.
+- **Does not force system trust:** replacement-style variables such as `SSL_CERT_FILE` / `CURL_CA_BUNDLE` use a combined root (local root + system root, `ctm env --combined`), so other HTTPS connections do not fail verification; `ctm run` sets variables only for that one child process.
+- **Retrieval does not edit history:** `ctm show <id>` / `ctm_show` only reads the ledger and does not touch the session. To feed the original to the model, append it to the end of the conversation, not into the middle.
+
+**Known limits:**
+
+- Small fragments under 512 B are not moved — the tombstone would be larger; leave them to folding.
+- If the window size is unknown, it falls back to a fixed 256 KB.
+- Cursor / Zed / Trae IDE / amp have no stable hook; not supported yet.
+- Trae IDE logs are SQLCipher-encrypted and unreadable; amp stores only server-side.
+- The in-place tombstone itself changes the middle of history, so that turn triggers one cache recompute; the saving is every subsequent turn, not zero cost.
 
 ---
-
-## Boundaries
-
-- **Never writes harness logs.** Not a byte on disk (recovery is read-only).
-- **The auth semantics are untouched.** Only tool results inside chat requests are rewritten; auth headers and token-refresh bodies pass through byte-for-byte. With MITM on, sign-in traffic does *pass through* the proxy (that is what makes it coverable), but auth requests are not rewritten — the proxy never gets there by rewriting auth. Do not point the global default inference base URL at the proxy: that drags sign-in along (it left a scar; see CHANGELOG).
-- **Never phones home.** Ledger, certificates, fingerprints stay local.
-- **MITM is on by default, allow-list only.** Covering sign-in clients is the whole point of decrypting, but only allow-listed hosts are decrypted (eight built in; `--mitm-hosts` adds, `--mitm-hosts-only` replaces), and everything else tunnels untouched. The root certificate goes into the current user store only; `--no-mitm` / `--no-ca-install` turn it off.
-- **The list is live, but nothing is guessed.** A real host typed in a `/ctm/` prefix is remembered (`mitm-hosts.json`); beyond that, no client configs are scanned and no full decryption happens.
-- **Failures heal themselves.** A host that fails the handshake is tunnelled and retried after 15 / 30 / 60 minutes (capped); trusting the CA, or a successful `ctm ca --install`, clears it immediately. `ctm mitm` lists it, `--forget <host>` retries now, and every failure prints the next step you can paste.
-- **Only chat paths are touched.** Even on an allowed host, only `chat/completions`, `v1/messages`, `v1/responses` and `generateContent` bodies are rewritten; other paths pass through, and an allowed host on an unknown path logs one line instead of failing silently.
-- **No trust is forced on the system.** Replace-style variables (`SSL_CERT_FILE`, `CURL_CA_BUNDLE`) get the combined bundle (own root + system roots via `ctm env --combined`), so other https traffic keeps validating; `ctm run` scopes the variables to one child process.
-- **Retrieval never rewrites history.** `ctm show <id>` only reads the ledger and does not touch the session; to feed the text back to the model, append it at the end of the conversation, never splice it into the middle.
 
 ## Troubleshooting
 
-- **`database disk image is malformed`** (possible before 0.2.1): the FTS5 index drifted from the main table; no original was lost. Since 0.2.1 the ledger self-checks with `quick_check` on open and rebuilds the index before writing. Manual repair: run `ctm list` once, or execute `INSERT INTO ledger_fts(ledger_fts) VALUES('rebuild')`.
-- **No `ctm` command after install**: releases before 0.2.0 shipped `bin` as `./bin/ctm.mjs`, which npm strips; upgrade fixes it.
-
-## Known limits
-
-- Fragments under 512 B cannot be moved — the tombstone would be bigger; leave those to compaction.
-- Without a known window size we fall back to a fixed 256 KB.
-- Cursor / Zed / Trae IDE / amp: no stable hook, unsupported for now.
-- Trae IDE logs are SQLCipher-encrypted; amp keeps logs server-side only.
+- **`database disk image is malformed`** (possible in older versions): FTS5 index and main table out of sync; originals are not lost. 1.0.0 runs `quick_check`, `integrity-check`, and rebuilds indexes when opening the ledger; writes repair first too. Manual repair: run `ctm list` to trigger a self-check.
+- **No `ctm` command after install:** packages before 0.2.0 wrote `bin` as `./bin/ctm.mjs`, which npm strips; upgrade.
+- **`ctm_compact` replies "先不搬" (not moving yet):** check the reason — `budget` means total is within budget, `payback` means payback steps are insufficient, `no-candidates` means no qualifying blocks. If the fold gate does not allow it, pass `force: true` to force a move (pays another cache break).
+- **`ctm_compact` returns invalid output:** 1.0.0 fixes the undeclared `capped` schema field; upgrade to 1.0.0.
+- **Certificate not trusted / 401:** check `ctm ca` and `ctm mitm`; key mode uses the `/ctm/` prefix, logged-in mode uses `ctm run` / system proxy. MITM only terminates allowlisted hosts; others are untouched.
+- **Original not retrievable:** check `ctm list` `state` (is it `pruned`?), then the archive directory from `ctm where`. Log fallback works only while the client log still exists and is not encrypted.
 
 ---
 
-## Tools
-
-Thirteen `ctm` commands, plus four plugin tools that live inside a DSH session — no terminal needed.
-
-### CLI
-
-| Command | What it does | Common flags |
-| :-- | :-- | :-- |
-| `ctm proxy` | The main program: a request-side proxy on this machine. Big, already-consumed tool results become tombstones; everything else is forwarded untouched. If billion-context is listening on 18787 it chains automatically | `--upstream` `--port 18789` `--keep-bytes` `--min-block` `--preserve-recent` `--no-mitm` `--no-ca-install` `--no-chain` `--bili-port` |
-| `ctm run -- <cmd>` | Launcher: starts a temporary proxy on a random port and injects the proxy and certificate variables into that one command only; cleaned up on exit — use it for sign-in clients without touching system env | everything after `--` |
-| `ctm preset <name>` | Prints the baseURL snippet for each client | claude / codex / gemini / qwen / opencode / aider / cursor |
-| `ctm hook <claude\|gemini>` | Native-hook mode: reads the hook JSON on stdin and writes only the rewritten result to stdout; on a bad payload or unreadable ledger it stays silent and lets the result through | `claude` / `gemini` |
-| `ctm ca [--install\|--uninstall]` | Root certificate: with no flag, prints path, fingerprint and trust state; installs into / removes from the current user's trust store (a successful install clears the MITM blocklist) | `--install` `--uninstall` |
-| `ctm mitm [--forget <host>\|--clear]` | Shows and edits the MITM blocklist: which hosts failed the handshake, minutes until retry; `--forget` retries now, `--clear` empties it | `--forget` `--clear` |
-| `ctm env [--combined]` | Prints the certificate variables for a client; `--combined` builds own root + system roots for replace-style variables, `--refresh` re-exports | `--combined` `--refresh` |
-| `ctm list` | What was moved recently: id, time, tool, why it moved, first 70 chars of the snippet | `--session` `--limit 20` |
-| `ctm show <id>` | Prints the original back, decompressed | `--head 4000` (characters) |
-| `ctm search <term>` | Finds text inside originals: FTS5 trigram first, LIKE when no index exists | `--limit 10` |
-| `ctm prune` | Retention sweep: deletes only the compressed bytes in blobs; tombstones and index rows stay forever | `--full-days 7` `--keep-days 30` `--pin-factor 3` `--vacuum` |
-| `ctm stats` | Ledger totals: blocks, raw bytes, how much was pruned, how much was saved | — |
-| `ctm where` | Data directory, ledger path, whether the file exists | — |
-
-### DSH plugin tools
-
-Five tools are registered inside DSH: `ctm_compact` rewrites the session, `ctm_show` retrieves originals (it only records `last_read` in the ledger, never rewrites the session), and the other three are a remote control for the proxy outside it — keep them apart.
-
-**Session layer (rewrite the conversation / retrieve originals)**
-
-| Tool | What it does |
-| :-- | :-- |
-| `ctm_compact` | Session-layer move: tool results in this session become tombstones, originals go to the ledger. One call moves payable blocks outside the budget in efficiency order (no 64 KB cap; `paybackSteps` still applies); `minChars` (bytes) / `preserveRecent` (results) are tunable, and omitting `keepBytes` (bytes) derives it from the window (8%, clamped to 8 KB-512 KB). **No network, no certificate, no `baseURL`** |
-| `ctm_show` | Retrieves a tombstoned original by `id` (supports `offset`/`limit` paging). Never rewrites conversation history; only records `last_read` in the ledger so read entries live longer under retention |
-
-**Proxy remote control (starts or stops the process outside the session)**
-
-| Tool | What it does |
-| :-- | :-- |
-| `ctm_status` | Whether `ctm proxy` is running, its port and upstream, and how much the ledger has moved |
-| `ctm_start` | Starts `ctm proxy` on this machine: pass the real upstream (e.g. `https://api.deepseek.com`), port defaults to 18789; only clients pointed at it are affected — DSH's own session does not go through it |
-| `ctm_stop` | Stops that proxy; ledger and tombstones stay put, it just takes no new requests |
-
-In one line: **`ctm_compact` rewrites the session, `ctm_show` retrieves originals, and the other three are the proxy layer** — the plugin gives you the first two; the rest just save you a terminal.
-
 ## License
 
-MIT © 2026 Lng-ux — see [LICENSE](./LICENSE).
+MIT © 2026 Lng-ux, see [LICENSE](./LICENSE).
 
-Works alongside [billion-context](https://github.com/ranxianglei/billion-context): tombstone first (lossless), compaction second (lossy). They do not overlap, so the savings add up.
+Works alongside [billion-context](https://github.com/ranxianglei/billion-context): tombstone first (lossless), fold second (lossy). They do not overlap and can be combined.
