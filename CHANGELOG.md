@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.0（2026-12-30）
+
+### 修复与优化（2026-12-30 第三轮审视）
+
+- **预算缺口不再计入墓碑卡片字节**：`tombstoneSession` 与 `pendingChars` 的 `total` 只统计尚未换成墓碑的工具结果正文，避免会话里墓碑卡片越堆越多、伪造出越来越大的「预算缺口」。
+- **报错正文不推高提醒增长**：`pendingChars` 新增 `live`（排除墓碑卡片与报错正文），`observe` 优先按 `live` 累计新增，反复刷报错块不会再触发「又攒下 N KB」提醒。
+- **提醒最低回本量与防催同一批**：普通提醒新增最低回本可搬量门槛 `minGainable`（`CTM_REMIND_MIN_GAINABLE`，默认 0 = 对齐 `growthBytes` 60KB）；上次提醒过的可搬量还没新增够一档时不重复催（返回 `noProgress`）。
+- **`ctm_compact` 的 `force: true` 真强搬**：显式强搬时越过回本步数与 `maxAfterBytes` 断点距离门槛（报错结果、最近保留区仍不搬）。
+- **`ctm_compact` 注册重试**：宿主 `ctx.tools` 尚未就绪导致注册失败时，每秒重试、最多 40 次（第一次仍同步尝试，兼容现有调用时序），不再整局丢掉工具。
+- **全局 `preserveRecent` 配置**：新增环境变量 `CTM_PRESERVE_RECENT`（非负整数，默认 6，非法值/空串回默认 6）；`ctm_compact`（`tombstoneSession`）、pre-step 提醒（`pendingChars`）与代理层 `planSelection` 共用 `resolvePreserveRecent` 同一解析口径，显式传入的 `preserveRecent` 优先于环境变量。`ctm_compact` 参数 schema 不再写死 `default`，避免宿主自动填默认值盖掉全局环境变量。
+- **折叠闸会话匹配统一用 `session.header.id`**：`foldGate` 用 `sidKey` 查 bili 会话列表，避免 `session.id` 与 `header.id` 不一致时匹配不到会话而误放行。
+- **提醒日志字段口径**：提醒日志同时打印 `totalMovable`（全部候选原文）与 `gainable`（按回本步数可搬下的净赚字节），避免把 movable 误读成实际会搬的字节。
+- **墓碑卡片升级为「关键元信息卡」**：除关键摘要与关键事实外，带退出码/出错行、采样、文件/路径线索、diff 摘要、行数/字节与 sha256，让代码/配置/结构体读取的结果当场搬走后模型看卡片就够判断（估算长度 `cardBytes` 按默认 320 字节校准）。
+- **读取工具按内容分工，不再一刀切豁免**：新增 `isFullReadProse`（`lib/select.mjs`）按非空行结构占比与长句散文占比判断结果是否为「100% 需要逐句通读的长文散文」。代码/配置/结构体读取照常当场搬成卡片；只有纯读工具（默认 `read`、`read_file`、`readfile`、`ops_inspect_local_file`、`read_text_file`）读到的长文散文不当场抽走、留给会话层兜底收走，避免「读文件逼回取」又不牺牲上下文压缩收益。开关：`CTM_AUTO_READ_EXEMPT`（`all` 一刀切 / `0` 关闭 / 默认按内容）与 `CTM_AUTO_READ_TOOLS`（自定义名单）。DSH `auto-tomb` 与原生钩子共用同一判定。
+- **检索只命中原文仍在账本的行**：`searchLedger`（FTS 与字面兜底）加 `state = 'kept'` 过滤，避免墓碑卡尾行/摘要里的文字在原文已被 prune 删除后仍产生「搜得到却取不回」的幽灵命中。
+- **测试**：新增 `test/audit-fixes-3.mjs`（14 条）、`test/preserve-recent-config.mjs`（15 条）、`test/auto-tomb-fallback.mjs`（15 条）与 `test/card-meta.mjs`（15 条）并全部接入 `npm test`。
+
 ## 1.0.0（2026-12-26）
 
 - **无 bili 独立运转**：没有 billion-context 时，DSH 当场搬、会话层 `ctm_compact`（不传 force）、提醒、代理层 `--fold-aware` 独立增长档、Claude/Gemini 原生钩子都能自己工作；`ctm_show` 取回指引写进 DSH 墓碑，CLI 钩子墓碑附 `node <ctm.mjs 绝对路径> show <id>` 兜底；bili 掉了或列表里没有本会话时清掉旧折叠边界，不挡存量结果；新增 `test/standalone-no-bili.mjs`（15 条）纳入 `npm test`。

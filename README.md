@@ -143,7 +143,7 @@ keep = clamp(window × 8%, 8 KB, 512 KB)        # fall back to a fixed 256 KB if
 - **Blocks under 512 bytes are not moved** (the tombstone would be larger than the block itself).
 - **No garbage-block exception:** obvious progress bars, empty results, and one-off probes (`ok`, `done`, pure progress lines) are ordinary blocks and must pass the same budget and payback thresholds. If chosen, they become tombstones in the ledger like everything else and later follow the ledger retention rules.
 
-For `ctm_compact`, `minChars` (default 512, measured in UTF-8 bytes), `preserveRecent` (default 6), and `keepBytes` (computed from the window if omitted) are configurable. `force: true` bypasses the fold gate and payback threshold. When `moved=0`, the reply explains why: within budget, not profitable, or no candidates.
+For `ctm_compact`, `minChars` (default 512, measured in UTF-8 bytes), `preserveRecent` (default 6, or set globally via `CTM_PRESERVE_RECENT`; explicit argument takes precedence), and `keepBytes` (computed from the window if omitted) are configurable. `force: true` bypasses the fold gate and payback threshold. When `moved=0`, the reply explains why: within budget, not profitable, or no candidates.
 
 ### 3. What is left behind
 
@@ -250,9 +250,11 @@ When `ctm proxy` starts, it probes local `127.0.0.1:18787`:
 
 **The main path is an in-place tombstone (auto-tomb):** the DSH plugin hooks `tools/post-execute`; when a tool result finishes, before the next request, any successful result ≥ 4096 bytes is immediately replaced by a tombstone and written to the ledger — zero model decisions, nothing missed, changing the fresh result rather than history.
 
-- Skips: error results, `block` or `value`-only decisions (without `content`), `ctm_*` tools, and results that are already tombstones.
-- Disable: `CTM_AUTO=0`; threshold: `CTM_AUTO_MIN_BYTES` (bytes, default 4096).
-- **Errors and PTC child calls are skipped:** a non-zero `ops_bash` exit (a standalone `[exit code: N]` / `timed out` / `killed by signal` line at the end) counts as an error and is not moved; `run_code` (PTC) child tool results stay for the outer code and are not moved in place.
+- Skips: error results, `block` or `value`-only decisions (without `content`), retrieval `ctm*` tools (`ctm_show`/`ctm`/`ctm_*_show`, not `ctm_compact`), `ctm show` commands/output, and results that are already tombstones.
+- Disable: `CTM_AUTO=0`; threshold: `CTM_AUTO_MIN_BYTES` (bytes, default 4096 — first turn is already a tombstone, so no cache prefix is broken).
+- **Errors are skipped:** a non-zero `ops_bash` exit (a standalone `[exit code: N]` / `timed out` / `killed by signal` line at the end) or explicit failure markers are not moved. PTC (`run_code`) inner results follow the same rules.
+- **Metadata-rich tombstone cards and read splitting:** each tombstone card carries key summary, key facts, exit/error lines, samples, path hints, line/byte counts, and sha256. Code, config, diffs, and structured results are enough to read from the card and are moved in place right away — even from `read`/`ops_inspect_local_file`. Only **continuous prose / long-form text** (`isFullReadProse`, 100% needs line-by-line reading) from pure read tools (`read`, `read_file`, `readfile`, `ops_inspect_local_file`, `read_text_file`, or custom `CTM_AUTO_READ_TOOLS`) is left in place for the session-layer fallback `ctm_compact` to collect later; prose printed by non-read tools (e.g. `ops_bash`) is still moved in place.
+- **Read exemption env:** `CTM_AUTO_READ_EXEMPT` is on by default (content-based); set `all` to exempt every read-listed tool, or `0` to disable read exemption. Customize tool names via `CTM_AUTO_READ_TOOLS` (comma-separated).
 - **No double wrapping and no duplicate originals:** retrieval results go straight to the model — ① `ctm*` tools or commands that call `ctm show` ② output that already has the fixed `ctm show` header. Re-reading the same original in the same session reuses **the same tombstone id** (no extra context, no new ledger row). Across sessions, or text already ledgered by the proxy layer, is moved normally on first appearance in this session.
 - **Retrieving the original:** every tombstone carries an id and retrieval hint. Call the built-in **`ctm_show`** tool (`id`, optional `offset`/`limit`), or run `ctm show <id>` in a shell (if `ctm` is not global, `ctm_show` is the safest). `ctm_show` does not change session history; it only records `last_read` in the ledger. Results over 256 KB have a full archive and can be retrieved in the middle; originals stay until the 7-day expiry, and cleanup deletes only bytes, keeping the hash and tombstone.
 
@@ -269,10 +271,10 @@ Before speaking it must pass a **tombstone gate**: the reminder and `ctm_compact
 When it speaks, it appends one `<system-reminder>` line **to the tail of this turn's message**. Older reminders in history are left exactly as they are (deleting or editing a message in the middle of history breaks the cache prefix); only a new line is appended. **Whether and how much to move is still decided by the model via `ctm_compact`** — the reminder never edits tool results. The almost-full forced reminder may bypass the gate, but an actual move still goes through the fold gate by default: only when "forced reminder + gate not allowing" does the text say to pass `force: true`; when the gate allows, it says `ctm_compact` as usual.
 
 - Disable: `CTM_REMIND=0`
-- Growth step: `CTM_REMIND_GROWTH_BYTES` (bytes; legacy `CTM_REMIND_MIN_BYTES` still works)
+- Growth step: `CTM_REMIND_GROWTH_BYTES` (bytes; legacy `CTM_REMIND_MIN_BYTES` still works). Non-forced reminders also require recoverable net gain ≥ `CTM_REMIND_MIN_GAINABLE` (defaults to the growth step) and do not re-nag for the same batch.
 - Cooldown: `CTM_REMIND_COOLDOWN` (model steps) and `CTM_REMIND_COOLDOWN_MS` (ms)
 - Force threshold: `CTM_REMIND_FORCE_PCT` (0–1, default 0.6)
-- Log: `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log` lines like `reminder · step=… · grown=…B · movable=…B · total=…B · window=… · pct=…`
+- Log: `%LOCALAPPDATA%\context-tomb-stone\ctm-inprocess.log` lines like `reminder · step=… · grown=…B · totalMovable=…B · gainable=…B · total=…B · window=… · pct=…` (`totalMovable` is all candidate tool text; `gainable` is the portion that passes the payback check and is what the reminder actually uses to decide)
 
 ### 10. Fold-aware mode (DSH plugin on by default; proxy needs `--fold-aware`)
 
@@ -352,7 +354,7 @@ Only **Claude Code** is recommended for the native hook. Put this in Claude Code
 It shares the same decision rules with DSH's in-place tombstone (`lib/tomb-core.mjs`):
 
 - Returns `hookSpecificOutput.updatedToolOutput` while preserving the tool's original output shape: strings become tombstones; objects (e.g. Bash `{stdout,stderr,interrupted,...}`) only replace the longest text field; `content[]` arrays replace qualifying text blocks in place (possibly several), leaving images and other non-text blocks in place. A `ctm show <id>` retrieval hint is appended.
-- Default minimum 4 KB (`CTM_AUTO_MIN_BYTES`, UTF-8 bytes); non-zero exit codes and error results are not moved; `ctm show` commands, `ctm show` output headers, and existing tombstones are not double-wrapped; re-reading the same original in a session reuses the same tombstone id instead of putting the original back.
+- Default minimum 4 KB (`CTM_AUTO_MIN_BYTES`, UTF-8 bytes); non-zero exit codes and error results are not moved; `ctm show` commands, `ctm show` output headers, and existing tombstones are not double-wrapped; re-reading the same original in a session reuses the same tombstone id instead of putting the original back. Same metadata-rich card and read-prose fallback rules as the DSH plugin (`CTM_AUTO_READ_EXEMPT` / `CTM_AUTO_READ_TOOLS`).
 - `CTM_HOOK=0` (or `CTM_AUTO=0`) disables hook moving.
 
 **Why other harnesses are not listed here:**
@@ -442,8 +444,12 @@ Common environment variables:
 | `CTM_HOME` | Override ledger/state directory (default `%LOCALAPPDATA%\context-tomb-stone`; macOS `~/.local/state`) |
 | `CTM_AUTO=0` | Disable DSH in-place tombstone / Claude hook moving |
 | `CTM_AUTO_MIN_BYTES` | Minimum bytes for in-place tombstone (default 4096) |
+| `CTM_AUTO_READ_EXEMPT` | Leave read long-form prose to fallback: default on (content-based); `all` exempts every read-listed tool; `0` disables |
+| `CTM_AUTO_READ_TOOLS` | Tool names for read long-form exemption (comma-separated; default `read,read_file,readfile,ops_inspect_local_file,read_text_file`) |
 | `CTM_REMIND=0` | Disable DSH fallback reminder |
 | `CTM_REMIND_GROWTH_BYTES` | Reminder growth step (default 60000) |
+| `CTM_REMIND_MIN_GAINABLE` | Minimum net recoverable bytes for non-forced reminders (defaults to `CTM_REMIND_GROWTH_BYTES`) |
+| `CTM_PRESERVE_RECENT` | Global number of most recent tool results to keep (default 6, non-negative integer; shared by `ctm_compact`, pre-step reminders, and proxy `planSelection`; explicit `preserveRecent` overrides it) |
 | `CTM_FOLD_AWARE=0` | Disable DSH fold-aware gate |
 | `CTM_CACHE_HIT_RATIO` | Cache-hit price ratio (default 0.1) |
 | `CTM_BILI_URL` / `CTM_BILI_PORT` | Override billion-context address (default `127.0.0.1:18787`) |

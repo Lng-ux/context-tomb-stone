@@ -36,10 +36,15 @@ try {
 
   // 3) Claude content[] 块数组：只换最大文本块，非文本块保留
   const imgBlock = { type: 'image', source: { type: 'base64', data: 'AAAA' } }
-  const c3 = handleClaude({ tool_name: 'Read', tool_response: { content: [imgBlock, { type: 'text', text: uniq('blk') }] } }, { store })
+  const c3 = handleClaude({ tool_name: 'Bash', tool_response: { content: [imgBlock, { type: 'text', text: uniq('blk') }] } }, { store })
   const u3 = c3.hookSpecificOutput.updatedToolOutput.content
   assert.equal(u3[0], imgBlock, '图片块原样保留（同一引用）')
   assert.ok(u3[1].text.startsWith('[已归档]'))
+
+  // 3b) Read 按内容判：连续散文长文（100% 全读）不当场搬；代码/日志结构体卡片够用照常当场搬
+  const proseBig = ('这是一段需要从头读到尾才能准确理解其中逻辑与情感铺垫的说明性文字，缺少上下文就容易产生误解。' + '很多结论都藏在上下文里，必须逐句读完才能判断作者真正的意思是什么，不能只看首尾两句。\n').repeat(30)
+  assert.equal(handleClaude({ tool_name: 'Read', tool_response: { content: [imgBlock, { type: 'text', text: proseBig }] } }, { store }), null)
+  assert.notEqual(handleClaude({ tool_name: 'Read', tool_response: { content: [imgBlock, { type: 'text', text: uniq('blk') }] } }, { store }), null)
 
   // 4) 默认 4096 阈值：2KB 不搬；显式 min=1000 可搬
   assert.equal(handleClaude({ tool_name: 'Bash', tool_response: { stdout: mid } }, { store }), null)
@@ -78,9 +83,13 @@ try {
   delete process.env.CTM_HOOK
 
   // 8) Gemini 默认不 deny（AfterTool 的 deny 会制造 Tool result blocked 假报错）；显式 legacy 开关才走旧形状
+  const proseGem = ('这是一段需要从头读到尾才能准确理解其中逻辑与情感铺垫的说明性文字，必须逐句读完。\n').repeat(80)
+  assert.equal(handleGemini({ tool_name: 'read_file', tool_response: { llmContent: proseGem } }, { store }), null)
   assert.equal(handleGemini({ tool_name: 'read_file', tool_response: { llmContent: uniq('gem1') } }, { store }), null)
   process.env.CTM_HOOK_GEMINI_LEGACY_DENY = '1'
-  const gLegacy = handleGemini({ tool_name: 'read_file', tool_response: { llmContent: uniq('gem2') } }, { store })
+  assert.equal(handleGemini({ tool_name: 'read_file', tool_response: { llmContent: proseGem } }, { store }), null) // 散文长文留给兜底
+  assert.ok(handleGemini({ tool_name: 'read_file', tool_response: { llmContent: uniq('gem-code') } }, { store })?.decision === 'deny') // 结构体读取代码照常当场搬
+  const gLegacy = handleGemini({ tool_name: 'grep_search', tool_response: { llmContent: uniq('gem2') } }, { store })
   delete process.env.CTM_HOOK_GEMINI_LEGACY_DENY
   assert.equal(gLegacy?.decision, 'deny')
   assert.ok(gLegacy.reason.includes('[已归档]'))

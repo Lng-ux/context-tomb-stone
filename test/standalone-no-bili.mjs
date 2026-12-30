@@ -225,7 +225,7 @@ ok(!noWrap.content || noWrap.content[0].text === shown.message, 'ctm_show 输出
   const env = { ...process.env, CTM_HOME: home, CTM_BILI_URL: 'http://127.0.0.1:1' }
   const payload = JSON.stringify({
     session_id: 'cli-sess-1',
-    tool_name: 'Read',
+    tool_name: 'mcp__fs__fetch_text',
     tool_input: { file_path: '/var/log/app.log' },
     tool_response: { type: 'text', file: { filePath: '/var/log/app.log', content: 'CLI_HOOK_ORIGINAL_BODY\n' + 'z'.repeat(9000), numLines: 100 } },
   })

@@ -250,9 +250,11 @@ ctm search 端口          按关键词找（trigram + 词干双路 FTS5，中�
 
 **主路是当场换墓碑（auto-tomb）**：DSH 插件挂 `tools/post-execute` 钩子，工具结果刚执行完、还没进下一轮请求，就把 ≥ 4096 字节的成功结果立刻换成墓碑并写入账本——零模型决策、不漏搬，换的是刚产生的新结果，不动历史。
 
-- 不碰：报错结果、`block` 或只带 `value`（不带 `content`）的决定、`ctm_*` 工具、已经是墓碑的结果。
-- 关掉：`CTM_AUTO=0`；阈值：`CTM_AUTO_MIN_BYTES`（字节，默认 4096）。
-- **报错与 PTC 子调用不碰**：`ops_bash` 非零退出（末尾独立行 `[exit code: N]` / `timed out` / `killed by signal`）按报错不搬；`run_code`（PTC）里的子工具调用结果留给外层代码用，不当场搬。
+- 不碰：报错结果、`block` 或只带 `value`（不带 `content`）的决定、回取类 `ctm*` 工具（`ctm_show`/`ctm`/`ctm_*_show`，`ctm_compact` 不在此列）与 `ctm show` 命令、`ctm show` 输出、已经是墓碑的结果。
+- 关掉：`CTM_AUTO=0`；阈值：`CTM_AUTO_MIN_BYTES`（字节，默认 4096，当场阈值不变、首轮即墓碑，不动会话缓存前缀）。
+- **报错不碰**：`ops_bash` 非零退出（末尾独立行 `[exit code: N]` / `timed out` / `killed by signal`）以及含明确失败标记的结果不搬。PTC（`run_code`）内层工具结果与普通结果同规则。
+- **墓碑卡自带元信息，读取工具按内容分工**：墓碑卡上带「关键摘要、关键事实、出错行/退出码、采样、文件/路径线索、行数/字节、sha256」，代码、配置、diff、结构体这类结果当场搬走后，模型看卡片就够判断、不必回取——所以 `read`/`ops_inspect_local_file` 读代码照常当场搬。只有当结果本身属于**连续散文/长说明**（100% 需要逐句通读，`isFullReadProse` 判定）且来自纯读工具（`read`、`read_file`、`readfile`、`ops_inspect_local_file`、`read_text_file` 或 `CTM_AUTO_READ_TOOLS` 自定义名单）时，不当场抽走、留给会话层兜底 `ctm_compact` 在保留区/折叠便车下收走，模型该读的第一眼原文完整读到。其他工具（比如 `ops_bash`）输出大段散文仍照常当场搬。
+- **读取豁免开关**：`CTM_AUTO_READ_EXEMPT` 默认按内容判（长文散文才留兜底）；设 `all` 则名单内读文件工具一律不当场搬；设 `0` 则不做读取豁免。名单用 `CTM_AUTO_READ_TOOLS`（逗号分隔工具名）自定义。
 - **防二次包与重复原文**：回取原文的结果直接放行给模型读——① `ctm*` 工具或命令里调 `ctm show` ② 输出本身是 `ctm show` 的固定抬头格式。同会话重读同一段原文复用**同一张墓碑编号**（不重复占上下文、不新建账本行）；跨会话或已被代理层入账过的文本第一次在本会话出现照样正常搬。
 - **取回原文**：上下文里每张墓碑都带编号和取回提示，直接调用内置取回工具 **`ctm_show`**（传 `id` 和可选 `offset`/`limit`）即可取回，也可以用 shell 跑 `ctm show <id>`（若 PATH 里没有全局 `ctm` 命令就用 `ctm_show` 工具最稳）。`ctm_show` 不改会话历史，只在账本记下这次取回（`last_read`）；超过 256 KB 的大结果有全文存档，中段也能完整取回；7 天内到期前都会保留原文，到期清理只删字节留哈希和墓碑。
 
@@ -352,7 +354,7 @@ npm i -g context-tomb-stone
 和 DSH 的「当场换墓碑」共用同一套判定规则（`lib/tomb-core.mjs`）：
 
 - 返回 `hookSpecificOutput.updatedToolOutput`，保持工具原本的输出形状：字符串原样换成墓碑；对象（如 Bash 的 `{stdout,stderr,interrupted,...}`）只换最长文本字段；`content[]` 数组把够格的文本块按原结构原位替换（可多个），图片等非文本块保持原位置与引用不动；墓碑末尾附 `ctm show <id>` 取回指引。
-- 默认只搬 ≥4 KB（`CTM_AUTO_MIN_BYTES` 可改，按 UTF-8 字节算）；非零退出码或报错结果不搬；`ctm show` 命令、`ctm show` 输出抬头、已经是墓碑的结果不二次包；同会话重读同一原文复用同编号墓碑，不把原文放回上下文。
+- 默认只搬 ≥4 KB（`CTM_AUTO_MIN_BYTES` 可改，按 UTF-8 字节算）；非零退出码或报错结果不搬；`ctm show` 命令、`ctm show` 输出抬头、已经是墓碑的结果不二次包；同会话重读同一原文复用同编号墓碑，不把原文放回上下文。墓碑卡自带关键元信息卡；与插件同口径，只有纯读工具读到的长文散文留给兜底（可用 `CTM_AUTO_READ_EXEMPT` / `CTM_AUTO_READ_TOOLS` 调整）。
 - `CTM_HOOK=0`（或 `CTM_AUTO=0`）可关闭钩子搬运。
 
 **为什么其他 harness 不列在这里：**
@@ -442,6 +444,8 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 | `CTM_HOME` | 覆盖账本/状态目录（默认 `%LOCALAPPDATA%\context-tomb-stone`；macOS `~/.local/state`） |
 | `CTM_AUTO=0` | 关闭 DSH 当场墓碑 / Claude 钩子搬运 |
 | `CTM_AUTO_MIN_BYTES` | 当场墓碑最小字节（默认 4096） |
+| `CTM_AUTO_READ_EXEMPT` | 读取长文散文不当场搬留给兜底：默认开启按内容判；`all` 名单内读取工具一律不当场搬；`0` 关闭豁免 |
+| `CTM_AUTO_READ_TOOLS` | 参与读取长文豁免判断的工具名（逗号分隔，默认 `read,read_file,readfile,ops_inspect_local_file,read_text_file`） |
 | `CTM_REMIND=0` | 关闭 DSH 兜底提醒 |
 | `CTM_REMIND_GROWTH_BYTES` | 提醒增长步长（默认 60000） |
 | `CTM_FOLD_AWARE=0` | 关闭 DSH 折叠感知闸 |
