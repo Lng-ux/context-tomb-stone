@@ -120,11 +120,11 @@ function makeSession(events, id = 's-audit3') {
   const ctx = { logger: { warn() {}, info() {} } }
   apply(ctx) // 此刻没有 ctx.tools，不能抛错
   ok(true, 'ctx.tools 缺失时 apply 不抛异常')
-  let registered = null
+  const registered = []
   await new Promise((r) => setTimeout(r, 150))
-  ctx.tools = { register(def) { registered = def; return () => {} } }
+  ctx.tools = { register(def) { registered.push(def); return () => {} } }
   await new Promise((r) => setTimeout(r, 1300))
-  ok(registered?.name === 'ctm_compact', `ctx.tools 稍后就绪后 ctm_compact 注册成功（got ${registered?.name}）`)
+  ok(registered.some((t) => t?.name === 'ctm_compact'), `ctx.tools 稍后就绪后 ctm_compact 注册成功（got ${registered.map((t) => t?.name).join(',')}）`)
   ok(globalThis.__ctmInproc?.mode === 'session', '注册成功后写入 __ctmInproc 标记')
   if (prevHome === undefined) delete process.env.CTM_HOME
   else process.env.CTM_HOME = prevHome

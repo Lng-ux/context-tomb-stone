@@ -13,7 +13,7 @@
 
 **Artificial meta-memory.** Move the large, already-used tool results out of the context window and leave a one-line tombstone with metadata in their place. The full original goes into a local ledger and can be retrieved byte-for-byte at any time. Nothing is summarized, flattened, or lost — **lossless at the byte level**; it just is not paid for again on every turn.
 
-> **The 1.0.0 main path:** in DeepSeek Harness, `tools/post-execute` automatically replaces qualifying tool results (successful results ≥ 4 KB) with tombstones the moment they finish. `ctm_compact` and the `agent/pre-step` reminder are fallbacks, not the main path. Claude Code uses its native hook; other harnesses use the proxy layer.
+> **The main path:** in DeepSeek Harness, `tools/post-execute` automatically replaces qualifying tool results (successful results ≥ 4 KB) with tombstones the moment they finish. `ctm_compact` and the `agent/pre-step` reminder are fallbacks, not the main path. Claude Code uses its native hook; other harnesses use the proxy layer.
 
 ```bash
 npm i -g context-tomb-stone
@@ -95,7 +95,7 @@ A tombstone is not an ellipsis: it carries **the one line that matters on that t
 2. **The ledger is lossless.** Originals are stored zstd-compressed; `ctm show` / `ctm_show` restore them byte-for-byte. Blocks over 256 KB also get a full-text archive.
 3. **Client log files are not edited directly.** The proxy layer only edits request bodies; the DSH in-place tombstone changes the session surface (tool results) through the official hook, not by hand-editing log files.
 
-On DSH, the 1.0.0 default is an in-place tombstone via `tools/post-execute`; `ctm_compact` is the manual/fallback path. The proxy layer still only edits the request body; originals in client history remain untouched.
+On DSH, the default is an in-place tombstone via `tools/post-execute`; `ctm_compact` is the manual/fallback path. The proxy layer still only edits the request body; originals in client history remain untouched.
 
 **Three layers, don't mix them:**
 
@@ -157,7 +157,7 @@ Retrieve: ctm_show 12
 
 1. Tool name + ledger id; 2. Original size; 3. Content hash (first 12 chars); 4. Key lines **copied** from the original (errors, ports, paths, versions — no summarization); 5. Retrieval command. In DSH the tool is `ctm_show`; in the CLI it is `ctm show <id>`, with a `node <absolute-path-to-ctm.mjs> show <id>` fallback.
 
-Key lines are picked by priority tier: error messages / non-zero exit codes > stack frames (up to 2, no repeated file) > ports > hard-rule statements > commands > paths > function signatures. Wrapper template lines (`[cwd: …]`, `[exit code: 0]`, `[Notice: …]`, `=== FILE` frames) are not copied. Code like `catch (error)` or `log("…failed")` inside source lines does not masquerade as a real error. Near-duplicates keep one line; overly long lines are truncated at the start.
+Key lines are selected by the **Salience** extractor (details in [Core mechanism 9](#9-dsh-plugin-in-place-tombstone-main-and-fallback)): a deterministic, zero-model-call score over action/result/necessity/risk signals, runtime errors and root-cause chains, test assertions, query relevance, identifier rarity, structure and position, followed by similarity diffusion and MMR redundancy suppression. Wrapper template lines (`[cwd: …]`, `[exit code: 0]`, `[Notice: …]`, `=== FILE` frames) are not copied; source-code strings such as `catch (error)` or `log("…failed")` are not mistaken for runtime errors. Near-duplicates collapse to one line, and long lines are cut on a boundary so a half key, path, or number never pretends to be the original value.
 
 ### 4. What is actually in the ledger
 
@@ -251,9 +251,11 @@ When `ctm proxy` starts, it probes local `127.0.0.1:18787`:
 **The main path is an in-place tombstone (auto-tomb):** the DSH plugin hooks `tools/post-execute`; when a tool result finishes, before the next request, any successful result ≥ 4096 bytes is immediately replaced by a tombstone and written to the ledger — zero model decisions, nothing missed, changing the fresh result rather than history.
 
 - Skips: error results, `block` or `value`-only decisions (without `content`), retrieval `ctm*` tools (`ctm_show`/`ctm`/`ctm_*_show`, not `ctm_compact`), `ctm show` commands/output, and results that are already tombstones.
+- **Long prose read in place, noisy results tombstoned immediately**: `web_fetch`/`read` outputs judged to be continuous prose are left in context on the first turn and swept later by the fallback, while errors, file listings and code/JSON are tombstoned right away. All four integration paths (DSH in-place, DSH session fallback, native hooks, proxy) emit identical tombstone headers and metadata cards with full retrieval hints; card facts are selected by utility scoring (errors/conclusions/test totals/ports/paths/query hits first, template-cluster spam downweighted + MMR diversity + symbol/boundary protection).
 - Disable: `CTM_AUTO=0`; threshold: `CTM_AUTO_MIN_BYTES` (bytes, default 4096 — first turn is already a tombstone, so no cache prefix is broken).
 - **Errors are skipped:** a non-zero `ops_bash` exit (a standalone `[exit code: N]` / `timed out` / `killed by signal` line at the end) or explicit failure markers are not moved. PTC (`run_code`) inner results follow the same rules.
-- **Metadata-rich tombstone cards and read splitting:** each tombstone card carries key summary, key facts, exit/error lines, samples, path hints, line/byte counts, and sha256. Code, config, diffs, and structured results are enough to read from the card and are moved in place right away — even from `read`/`ops_inspect_local_file`. Only **continuous prose / long-form text** (`isFullReadProse`, 100% needs line-by-line reading) from pure read tools (`read`, `read_file`, `readfile`, `ops_inspect_local_file`, `read_text_file`, or custom `CTM_AUTO_READ_TOOLS`) is left in place for the session-layer fallback `ctm_compact` to collect later; prose printed by non-read tools (e.g. `ops_bash`) is still moved in place.
+- **Metadata-rich tombstone cards and read splitting:** each tombstone card carries key summary, key facts, exit/error lines, samples, path hints, line/byte counts, and sha256. Code, config, diffs, and structured results are enough to read from the card and are moved in place right away — even from `read`/`ops_inspect_local_file`. Only **continuous prose / long-form text** (`isFullReadProse`, 100% needs line-by-line reading) from pure read tools (`read`, `read_file`, `readfile`, `ops_inspect_local_file`, `read_text_file`, `web_fetch`, `webfetch`, `fetch`, `mcp__fetch__fetch`, `web_search`, `bili_subtitle`, or custom `CTM_AUTO_READ_TOOLS`) is left in place for the session-layer fallback `ctm_compact` to collect later; prose printed by non-read tools (e.g. `ops_bash`) is still moved in place.
+- **How key facts on a tombstone card are picked (Salience multi-signal fusion, deterministic, zero LLM calls)**: facts are not just the first few lines. Inspired by CICL (contextual information coverage), MMR (Maximal Marginal Relevance), Aider Repo Map (PageRank identifier importance), DI γ-covering and Squeez (action-oriented signal preservation), the extractor runs six layers without any model calls: (1) full-read intent detection so long prose/web pages are deferred instead of half-read; (2) per-line multi-signal scoring — runtime errors vs false positives like `assert()`/`console.error()` source code, Python `__cause__` / Java `Caused by` root causes, test assertion pairs (expected vs actual), non-zero exit codes, status numbers, query-relevant lines; (3) identifier frequency and rarity weighting plus personalization toward query-mentioned symbols; (4) position and structure priors (head/tail, key diff `+` lines and file names, config key-value rows, core `return`/`await` body lines instead of bare signatures); (5) cosine-similarity PageRank diffusion + MMR redundancy suppression (repeated log templates and near-duplicate lines are capped so they never fill all slots); (6) priority-based card packing within a strict character budget so no error line is cut in half. Web boilerplate (sidebar/footer link blocks) is filtered out so page titles and abstracts survive, and distinct failure actions from different modules (e.g. store-failed vs compact-failed) are never gamma-merged into a single line.
 - **Read exemption env:** `CTM_AUTO_READ_EXEMPT` is on by default (content-based); set `all` to exempt every read-listed tool, or `0` to disable read exemption. Customize tool names via `CTM_AUTO_READ_TOOLS` (comma-separated).
 - **No double wrapping and no duplicate originals:** retrieval results go straight to the model — ① `ctm*` tools or commands that call `ctm show` ② output that already has the fixed `ctm show` header. Re-reading the same original in the same session reuses **the same tombstone id** (no extra context, no new ledger row). Across sessions, or text already ledgered by the proxy layer, is moved normally on first appearance in this session.
 - **Retrieving the original:** every tombstone carries an id and retrieval hint. Call the built-in **`ctm_show`** tool (`id`, optional `offset`/`limit`), or run `ctm show <id>` in a shell (if `ctm` is not global, `ctm_show` is the safest). `ctm_show` does not change session history; it only records `last_read` in the ledger. Results over 256 KB have a full archive and can be retrieved in the middle; originals stay until the 7-day expiry, and cleanup deletes only bytes, keeping the hash and tombstone.
@@ -444,8 +446,10 @@ Common environment variables:
 | `CTM_HOME` | Override ledger/state directory (default `%LOCALAPPDATA%\context-tomb-stone`; macOS `~/.local/state`) |
 | `CTM_AUTO=0` | Disable DSH in-place tombstone / Claude hook moving |
 | `CTM_AUTO_MIN_BYTES` | Minimum bytes for in-place tombstone (default 4096) |
-| `CTM_AUTO_READ_EXEMPT` | Leave read long-form prose to fallback: default on (content-based); `all` exempts every read-listed tool; `0` disables |
-| `CTM_AUTO_READ_TOOLS` | Tool names for read long-form exemption (comma-separated; default `read,read_file,readfile,ops_inspect_local_file,read_text_file`) |
+| `CTM_AUTO_READ_EXEMPT` | `all` = always defer exempt read tools regardless of content; `0` = disable read exemption entirely; default = content-based prose check |
+| `CTM_AUTO_WEB_DEFER` | `0` = disable deferring long prose fetched via `curl`/`wget` in shell tools; enabled by default |
+| `CTM_PROSE_THRESHOLD` | Prose-classifier threshold (default `1.2`); higher means stricter deferral to the fallback sweep |
+| `CTM_AUTO_READ_TOOLS` | Tool names for read long-form exemption (comma-separated; default `read,read_file,readfile,ops_inspect_local_file,read_text_file,web_fetch,webfetch,fetch,mcp__fetch__fetch,web_search,bili_subtitle`) |
 | `CTM_REMIND=0` | Disable DSH fallback reminder |
 | `CTM_REMIND_GROWTH_BYTES` | Reminder growth step (default 60000) |
 | `CTM_REMIND_MIN_GAINABLE` | Minimum net recoverable bytes for non-forced reminders (defaults to `CTM_REMIND_GROWTH_BYTES`) |
@@ -505,7 +509,19 @@ In one sentence: **`tools/post-execute` in-place tombstone is DSH's main path; `
 
 ### `npm test`
 
-`npm test` currently covers **31 scripts** (see `package.json`, including three audit regression suites, FTS, retention, auto-tombstone, native hook, fold gate, payback model, etc.). The full run on 2026-12-30 exited **0**.
+`npm test` currently covers **38 scripts** (see `package.json`, including three audit regression suites, FTS, retention, auto-tombstone, native hook, fold gate, payback model, Salience scoring, and all four card paths). The full run on 2026-12-31 in a clean `CTM_HOME` exited **0**; the special acceptance set finished **214/214**.
+
+### Long-task card benchmark (2026-12-31)
+
+42 real coding-task nodes. Four blind students received only the tombstone card for each node, answered from it, and reported whether they still needed the original. The new card is the R2 Salience card; the old card is the 1.1.0 extractor.
+
+| Metric | Old card (1.1.0) | New card (R2) |
+| --- | --- | --- |
+| Student reports "no retrieval needed" | 24/42 (57.1%) | 28/42 (66.7%) |
+| Judge says "answerable from the card" | 32/42 (76.2%) | 31/42 (73.8%) |
+| Average card size | 409 chars | 598 chars |
+
+The self-reported no-retrieval rate improved, while the strict judge's answerable rate stayed essentially flat. Cards remain a bounded aid: tasks that require a complete implementation or an exhaustive list can still exceed the card budget.
 
 ### Five-harness verification (2026-12-18)
 

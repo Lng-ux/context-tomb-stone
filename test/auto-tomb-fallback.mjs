@@ -58,9 +58,13 @@ ok(textOf(readProseOut) === proseText, '读取纯散文/说明长文：100% 要�
 ok(shouldDeferReadToFallback('read', proseText) && !shouldDeferReadToFallback('ops_bash', proseText), 'shouldDeferReadToFallback 只对名单内读取工具且散文内容生效')
 ok(isReadExemptTool('Read') && isReadExemptTool('read_file') && !isReadExemptTool('ops_bash'), 'isReadExemptTool 大小写不敏感且只匹配名单内工具')
 
-// 4. 非读取工具哪怕输出是散文也照常当场搬（工具名只决定「是不是读取候选」，不当场搬仅限读取工具）
-const bashProse = await call('ops_bash', proseText, { command: 'cat essay.md' })
-ok(textOf(bashProse).startsWith('[已归档] #'), 'ops_bash cat 散文也照常当场搬，不把命令输出特殊化')
+// 4. 非名单命令哪怕输出是散文也照常当场搬；bash 的 cat（2026-12-30 主人拍板纳入）按读文件逻辑判长散文
+const bashLsProse = await call('ops_bash', proseText, { command: 'ls -la' })
+ok(textOf(bashLsProse).startsWith('[已归档] #'), 'ops_bash ls 等名单外命令输出散文仍照常当场搬')
+const bashCatProse = await call('ops_bash', proseText, { command: 'cat essay.md' })
+ok(textOf(bashCatProse) === proseText, 'ops_bash cat 读长散文留原文不抽卡（主人 2026-12-30 口径）')
+const bashCatJson = await call('ops_bash', codeText, { command: 'cat config.json' })
+ok(textOf(bashCatJson).startsWith('[已归档] #'), 'ops_bash cat 读非散文代码/JSON 仍照常当场搬成卡')
 
 // 5. 被放过的散文原文进入会话 surface，模型读后退出保留区，由会话层兜底收走
 {
