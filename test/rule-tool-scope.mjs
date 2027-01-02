@@ -19,11 +19,16 @@ const prevEnv = {
   CTM_AUTO_READ_EXEMPT: process.env.CTM_AUTO_READ_EXEMPT,
   CTM_AUTO_READ_TOOLS: process.env.CTM_AUTO_READ_TOOLS,
   CTM_AUTO_WEB_DEFER: process.env.CTM_AUTO_WEB_DEFER,
+  CTM_DEFER_FULL_SOURCE: process.env.CTM_DEFER_FULL_SOURCE,
+  CTM_DEFER_FULL_DIFF: process.env.CTM_DEFER_FULL_DIFF,
 }
 process.env.CTM_HOME = tmpHome
 delete process.env.CTM_AUTO_READ_EXEMPT
 delete process.env.CTM_AUTO_READ_TOOLS
 delete process.env.CTM_AUTO_WEB_DEFER
+// 本专项测的是「工具名单 × 散文判别」，源码/diff 默认 defer 闸另由 auto-tomb-fallback.mjs 验收
+process.env.CTM_DEFER_FULL_SOURCE = '0'
+process.env.CTM_DEFER_FULL_DIFF = '0'
 
 const { openStore } = await import('../lib/store.mjs')
 const { defaultDb } = await import('../lib/paths.mjs')

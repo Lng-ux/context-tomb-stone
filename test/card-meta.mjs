@@ -1,7 +1,7 @@
 // 墓碑关键元信息契约（2026-12-30）：当场搬一贴定终身（缓存不断），卡片本身就要带够关键元信息，
 // 让模型多数情况下不用回取原文也能知道「命中有哪些、哪条测试挂了、改了哪几个文件什么行、这段代码有哪些符号」。
 import assert from 'node:assert/strict'
-import { extractFacts, tombstoneFor } from '../lib/select.mjs'
+import { extractFacts, tombstoneFor, DEFAULTS } from '../lib/select.mjs'
 import { writeLedger } from '../lib/transform.mjs'
 import { openStore, decompress } from '../lib/store.mjs'
 import fs from 'node:fs'
@@ -78,5 +78,37 @@ const found = led.some((r) => {
   return b && decompress(b.bytes) === codeText
 })
 ok(found, '元信息增强不影响账本原文完整取回')
+
+// 6. 卡片成本估算已按真实卡片大小校准，不再用 320B 的低估值
+ok(DEFAULTS.cardBytes >= 700, `cardBytes 按真实卡片校准（当前 ${DEFAULTS.cardBytes}）`)
+
+// 7. query 从 writeLedger 传到墓碑：diff 里命中查询词的改动行优先保留
+const queryDiff = [
+  'diff --git a/lib/q.mjs b/lib/q.mjs',
+  '--- a/lib/q.mjs',
+  '+++ b/lib/q.mjs',
+  '@@ -1,4 +1,4 @@',
+  '-const alpha = 1',
+  '+const alpha = 2',
+  '-const beta = 3',
+  '+const beta = 4',
+].join('\n')
+const q = tombstoneFor(99, 'ops_bash', extractFacts(queryDiff, 8, { query: ['alpha'] }), 'deadbeef', '', queryDiff, { query: ['alpha'] })
+ok(q.includes('alpha'), `查询词对应的 diff 改动行保留在卡上：${q}`)
+
+// 8. 负结果锚点：无测试 / 0 命中必须显式留一行
+const neg = make('No tests found\n0 matches\n')
+ok(neg.tomb.includes('No tests found') || neg.tomb.includes('0 matches'), `负结果显式保留：${neg.tomb}`)
+
+// 9. 硬事实保护：expected/actual 两侧数字都不能被截掉
+const hard = make('AssertionError: expected 18789 but received 3000\n    at test/port.mjs:7:9\n')
+ok(hard.tomb.includes('18789') && hard.tomb.includes('3000'), `断言两侧数字都保留：${hard.tomb}`)
+
+// 10. 正面覆盖回执（只列槽位，不承诺可答）
+ok(d.tomb.includes('覆盖:') || g.tomb.includes('覆盖:'), `卡片带正面覆盖回执：${d.tomb}`)
+
+// 11. 回执可关，且关掉后不再出现「覆盖/缺槽」元信息
+const off = tombstoneFor(99, 'ops_bash', extractFacts(queryDiff, 8, { query: ['alpha'] }), 'deadbeef', '', queryDiff, { query: ['alpha'], cardReceipt: false })
+ok(!/覆盖:|缺槽:/.test(off), `cardReceipt:false 关掉回执：${off}`)
 
 console.log(`PASS 墓碑关键元信息卡片 ${n} 条`)

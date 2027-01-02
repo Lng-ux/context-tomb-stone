@@ -136,7 +136,7 @@ keep = clamp(窗口 × 8%, 8 KB, 512 KB)        # 拿不到窗口时退回固定
   回本步数 = (断点后重写 + 卡片成本) / (净收益 × 缓存命中价比例)
   ```
 
-  `cacheHitRatio` 默认 0.1，`cardBytes` 默认 160；命中价越便宜越难回本（如 DeepSeek 官方命中价约为全价 2%，可配成 0.02）；显式 `keepBytes` 不受这条约束；
+  `cacheHitRatio` 默认 0.1，`cardBytes` 默认 768（按 42 张实测卡平均约 651 字符校准，再留出 UTF-8 字节与头部开销）；命中价越便宜越难回本（如 DeepSeek 官方命中价约为全价 2%，可配成 0.02）；显式 `keepBytes` 不受这条约束；
 - **一次搬完**：没有 64 KB 单次上限；一次调用把挑中的块全部搬完（最近 6 条除外）。断点只重算一次，分批反而会从更早的位置重复付缓存；
 - **挑可回本的子集**：不会因为整组回不了本就全部清零；枚举最早断点，按字节升序/降序都试一遍前缀，优先够 `need` 且超出最少、回本步数合格的组合；
 - **最近 6 条永远不动**——正在用的就是它们；
@@ -256,6 +256,8 @@ ctm search 端口          按关键词找（trigram + 词干双路 FTS5，中�
 - **报错不碰**：`ops_bash` 非零退出（末尾独立行 `[exit code: N]` / `timed out` / `killed by signal`）以及含明确失败标记的结果不搬。PTC（`run_code`）内层工具结果与普通结果同规则。
 - **墓碑卡自带元信息，读取工具按内容分工**：墓碑卡上带「关键摘要、关键事实、出错行/退出码、采样、文件/路径线索、行数/字节、sha256」，代码、配置、diff、结构体这类结果当场搬走后，模型看卡片就够判断、不必回取——所以 `read`/`ops_inspect_local_file` 读代码照常当场搬。只有当结果本身属于**连续散文/长说明**（100% 需要逐句通读，`isFullReadProse` 判定）且来自纯读工具（`read`、`read_file`、`readfile`、`ops_inspect_local_file`、`read_text_file`、`web_fetch`、`webfetch`、`fetch`、`mcp__fetch__fetch`、`web_search`、`bili_subtitle` 或 `CTM_AUTO_READ_TOOLS` 自定义名单）时，不当场抽走、留给会话层兜底 `ctm_compact` 在保留区/折叠便车下收走，模型该读的第一眼原文完整读到。纯读工具里非散文的列表/单行结果照常当场搬；命令行里用 `cat` 读文件、或用 `curl`/`wget` 抓到长网页正文时（`CTM_AUTO_WEB_DEFER` 默认开启），同样按散文判别留给兜底，不当场抽成墓碑。
 - **墓碑关键信息抽取（Salience 多信号融合，纯算法不调模型）**：墓碑上的「关键事实」不是简单按行号截断或看关键词，而是参考前沿论文（CICL 上下文信息覆盖、MMR 最大边际相关性去冗余、Aider Repo Map 的 PageRank 标识符重要性、DI γ-covering 信息覆盖与 Squeez 的面向动作信号保留）实现的六层提取：① 先做「完整读取意图」判别，连续长散文/网页正文不当场抽（防读到半截还占缓存）；② 行级多信号打分——真实报错与堆栈（严格区分 `assert()`/`console.error()` 源码误抄与运行时报错）、Python `__cause__` 链与 Java `Caused by` 根因链最底层、测试失败断言与期望/实际对、非零退出码、命令输出中的关键数值/退出状态、query 命中的高价值位置；③ 标识符频次与稀有度加权（IDF 式稀有标识符、用户 query 中提到的函数/文件/标识符个性化加权，类似 PageRank 的 personalization 向量）；④ 位置与结构先验（文件首尾权重、diff 关键 `+` 行与文件名、配置表核心参数行、函数体核心 `return`/`await` 语句而非只留函数签名）；⑤ 余弦相似度 PageRank 扩散 + MMR 多样性去冗余（同模板刷屏行最多留代表、相似事实只留一条，避免 8 个槽位被同一行模式占满）；⑥ 面向回本预算装箱，优先塞进高优先级硬事实，不硬切半截报错；网页侧边栏/页脚链接样板会被过滤（避免标题摘要被导航链接挤掉），不同模块的独立失败动作（如 store-failed / compact-failed）不会被相似度覆盖吞并成一条。
+- **卡片预算、成本口径与按查询装箱**：元信息载荷预算 680 字符（含正面回执），回本模型按每张卡 768 字节估算（42 张实测卡平均约 651 字符、150 节点留出集约 753 字符，旧值 320 约低估一半）。槽位优先级按工具画像调整——`code` 先保符号、`diff` 先保文件/位置/改动、`search` 先保命中、`diagnostic` 先保结果；硬事实（断言 expected/actual、非零退出码、测试统计、错误码）给更大截断上限，负结果（`0 matches`、`no tests`、`nothing to commit`、`working tree clean`）显式留 `结果:` 锚点。工具调用参数里的查询词会经 `writeLedger`/`tombstoneFor` 传到 fact 与 diff 排序；`覆盖:` 回执只列实际装下的槽位，可用 `cardReceipt:false` 或 `CTM_CARD_RECEIPT=0` 关闭。完整源码 / 完整 git diff **默认不当场搬**（`CTM_DEFER_FULL_SOURCE` / `CTM_DEFER_FULL_DIFF` 默认开，设 `=0` 可各自关回当场搬），先让模型读完整原文，退出保留区后仍由会话层兜底收成墓碑。
+- **任务意图与证据契约**：`extractTaskIntent(taskText, toolInput)` 从当前用户请求和工具调用里推出任务类型（`git_diff`、`git_log`、`test`、`log`、`config`、`code_search`、`code_read`、`code_edit`、`ops`、`generic`）、工具画像与查询词，零模型调用。`buildCardMeta` 再按画像套证据契约——`code` 要 `文件`/`符号`，`diff` 要 `文件`/`位置`/`改动`，`search` 要 `命中`，`diagnostic` 要 `结果`，`tabular` 要 `文件`——缺的槽位只追加 `缺槽:`，不伪造。`fileHint` 计入文件槽，画像专属槽位权重决定预算内哪些事实留下。
 - **读取豁免开关**：`CTM_AUTO_READ_EXEMPT` 默认按内容判（长文散文才留兜底）；设 `all` 则名单内读文件工具一律不当场搬；设 `0` 则不做读取豁免。名单用 `CTM_AUTO_READ_TOOLS`（逗号分隔工具名）自定义。
 - **防二次包与重复原文**：回取原文的结果直接放行给模型读——① `ctm*` 工具或命令里调 `ctm show` ② 输出本身是 `ctm show` 的固定抬头格式。同会话重读同一段原文复用**同一张墓碑编号**（不重复占上下文、不新建账本行）；跨会话或已被代理层入账过的文本第一次在本会话出现照样正常搬。
 - **取回原文**：上下文里每张墓碑都带编号和取回提示，直接调用内置取回工具 **`ctm_show`**（传 `id` 和可选 `offset`/`limit`）即可取回，也可以用 shell 跑 `ctm show <id>`（若 PATH 里没有全局 `ctm` 命令就用 `ctm_show` 工具最稳）。`ctm_show` 不改会话历史，只在账本记下这次取回（`last_read`）；超过 256 KB 的大结果有全文存档，中段也能完整取回；7 天内到期前都会保留原文，到期清理只删字节留哈希和墓碑。
@@ -447,6 +449,9 @@ Zed、Cursor、Trae IDE、amp 这几家目前拿不到可改写的缝，也没�
 | `CTM_AUTO=0` | 关闭 DSH 当场墓碑 / Claude 钩子搬运 |
 | `CTM_AUTO_MIN_BYTES` | 当场墓碑最小字节（默认 4096） |
 | `CTM_AUTO_READ_EXEMPT` | `all` = 上述名单工具无论返回什么都留给兜底（不按内容判散文）；`0` = 关闭读取兜底豁免，连读取类工具也一律当场搬；默认按内容判散文 |
+| `CTM_DEFER_FULL_SOURCE=0` | 关掉「完整源码不当场搬」，`=1` 或默认开启；纯读工具读到完整源码时先留原文给模型读，退出保留区后由兜底收走 |
+| `CTM_DEFER_FULL_DIFF=0` | 关掉「完整 git diff 不当场搬」，`=1` 或默认开启；完整 diff 先留原文给模型读 |
+| `CTM_CARD_RECEIPT=0` | 关闭墓碑卡的 `覆盖:` / `缺槽:` 元信息回执（默认开启） |
 | `CTM_AUTO_WEB_DEFER` | `0` = 关闭「bash 执行 curl/wget 抓到的长网页正文也留给兜底」的默认行为；默认开启（按同一散文判别） |
 | `CTM_PROSE_THRESHOLD` | 散文判别阈值（默认 `1.2`）：越高越保守（更少内容被认定为「必须当场通读的长文」） |
 | `CTM_AUTO_READ_TOOLS` | 参与读取长文豁免判断的工具名（逗号分隔，默认 `read,read_file,readfile,ops_inspect_local_file,read_text_file,web_fetch,webfetch,fetch,mcp__fetch__fetch,web_search,bili_subtitle`） |
@@ -507,7 +512,7 @@ DSH 里注册了五个工具：`ctm_compact` 改会话，`ctm_show` 取回原文
 
 ### `npm test`
 
-当前 `npm test` 覆盖 **38 个脚本**（见 `package.json`，含三组审计回归、FTS、保留期、自动墓碑、原生钩子、折叠闸、回本口径、Salience 打分和四路卡片一致性）。2026-12-31 在干净 `CTM_HOME` 下全量运行 **exit 0**；专项验收 **214/214** 通过。
+当前 `npm test` 覆盖 **39 个脚本**（见 `package.json`，含三组审计回归、FTS、保留期、自动墓碑、原生钩子、折叠闸、回本口径、Salience 打分、任务意图/证据契约和四路卡片一致性）。2027-01-02 全量运行 **exit 0**；专项验收 **214/214** 通过，`test/task-intent.mjs` **13/13** 通过。
 
 ### 长任务卡片盲测（2026-12-31）
 
@@ -520,6 +525,8 @@ DSH 里注册了五个工具：`ctm_compact` 改会话，`ctm_show` 取回原文
 | 卡片平均长度 | 409 字 | 598 字 |
 
 自报不用回取的比例提升了，严格判卷的答准率基本持平。卡片仍是有边界的辅助：要求完整实现或逐项穷举的任务，仍可能超出卡片预算。
+
+**数据溯源说明（2027-01-02）**：原 42 节点 R2 语料与答卷已在清理临时目录时删除。用恢复出的生成脚本重建的 42 节点是另一批任务，同一批新卡在其上得分 `gtFree 12/42（28.6%）`、`stuFree 10/42（23.8%）`；因此上表的 66.7% 是历史成绩，不能当作重建集上可复现的基线。另从其他会话生成了 150 节点新留出集（已排除 R2 原文哈希），带 SHA-256 manifest 冻结后才继续调参。
 
 ### 五家 harness 复验（2026-12-18）
 

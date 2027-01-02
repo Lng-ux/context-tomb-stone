@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.1（2027-01-02）
+
+- **R2 基线、2×2 行为考试与新留出集**：冻结 42 节点 R2 考场（84 题）；4 名闭卷学生 + 4 名裁判严格判卷（76/84），2 名可选回取学生 + 裁判产出「是否需取回 / 是否取回 / 答对与否」2×2 表（静默错 0，多余取回 10，漏取回 0 按学生作答记法；相对裁判真值 needRetrieve 35/42）。原 42 节点答卷已在清理临时目录时删除，历史 66.7% 不可复现；恢复脚本重建的同名 R2 集另得新卡 `gtFree 12/42（28.6%）`、旧卡 `gtFree 14/42（33.3%）`。另从真实会话冻出 150 节点分层留出集（9 类，SHA-256 manifest，排除 R2 原文哈希）。
+- **墓碑卡片预算与成本口径校准**：`MAX_META` 560→680 字符（含正面回执预算），`cardBytes` 320→768 字节（42 张实测卡平均约 651 字符，150 节点留出集约 753 字符，旧值低估约一半）。回本步数与 `ctm_compact` 挑块成本按更接近真实卡片的字节数计算。
+- **卡片优先级、硬保护与覆盖回执**：`code` 卡优先保符号，`diff` 卡优先保文件/位置/改动，`search` 卡优先保命中，`diagnostic` 卡优先保结果；硬事实保护（断言 expected/actual、非零退出码、测试统计、错误码等最长 180 字）、负结果锚点（0 命中 / 无测试 / 无改动 / 全部通过）、正面覆盖回执（只列覆盖槽位，不承诺「能答」；`cardReceipt:false` 或 `CTM_CARD_RECEIPT=0` 可关）。grep 命中槽按 query 命中行优先再分层补样；R2 新卡 42/42、留出集 150/150 带回执。
+- **query 相关性贯穿当场搬与会话层**：`writeLedger` / `tombstoneFor` 把调用参数里的 `query` 与工具画像一起传到卡片生成；diff 改动行和主 facts 按查询词加权。`select.mjs` 的 `queryTermsOf` 统一处理字符串/数组/对象形式的查询词。
+- **所有接入方式共用同一套卡片与豁免机制**：DSH 当场（`auto-tomb`）、原生钩子（Claude / Gemini / Codex `ctm hook`）、代理层（`applyTombstones`）与 DSH 会话层兜底（`tombstoneSession`）都走 `lib/tomb-core.mjs` 的 `decideTomb` / `shouldDeferReadToFallback` 与 `lib/select.mjs` 的 `writeLedger` / `tombstoneFor`；`tombstoneSession` 补上 `taskTextOf(session)` → `extractTaskIntent` → `profile`/`query` 传递，使会话层兜底卡片与当场搬卡片同口径（此前只传 fileHint/query、未传 profile）。实测 Claude 钩子和代理层对完整源码/完整 diff 同样先留原文。
+- **完整源码 / 完整 diff 默认不当场搬（主人 2027-01-02 拍板）**：`CTM_DEFER_FULL_SOURCE` 与 `CTM_DEFER_FULL_DIFF` 默认开启——纯读工具读到完整源码（≥30 行、代码行 ≥45%、中文散文 <20%）和完整 git diff（有 `diff --git`/`@@`、增删 ≥20 行）时，先让模型读完整原文，退出保留区后仍由会话层兜底 `ctm_compact` 收成墓碑（可 `ctm_show` 取回）。设 `=0` 可各自关回当场搬。150 节点留出集代理指标：这两类约占 24%，放行后单轮 token 上升，但它们是编程任务的核心证据，不当场抽卡可避免 100% 回取。
+- **任务意图与证据契约**：`extractTaskIntent(taskText, toolInput)` 从当前用户请求+工具调用规则推出任务类型、工具画像和查询词，零模型调用；JSON 字符串形式的工具入参先解一层再兜底分型。`buildCardMeta` 按 `code/diff/search/diagnostic/tabular` 画像检查证据槽位（文件/符号/位置/改动/命中/结果），缺槽只追加 `缺槽:`，不伪造；`fileHint` 计入文件槽。`test/task-intent.mjs` 新增 13 条断言。
+- **测试**：`test/card-meta.mjs` 扩到 21 条，`test/auto-tomb-fallback.mjs` 新增 2 条可选闸断言；39 个脚本 `npm test` 全绿（exit 0），专项验收 214/214，任务意图 13/13。本轮结论不沿用旧盲测成绩。
+- **最新机制整体验证（同一批 42 节点 R2 情景判）**：20/42 完整源码/diff 先留原文，22/42 当场搬成元信息卡；整机制「不用回取」裁判口径 **27/42（64.3%）**、考生自报 **31/42（73.8%）**，相对 1.2.0 全量抽卡（裁判 12/42、考生 10/42）回取次数 30→15、32→11。旧卡在这 20 个留原文节点上 0/20 够用。
+
 ## 1.2.0（2026-12-31）
 
 - **墓碑关键信息提取升级到 Salience 多信号融合（`lib/salience.mjs`，纯算法、零模型调用、微秒级）**：不再只靠少量正则抓头几行。参考 CICL（上下文信息覆盖）、MMR（最大边际相关性去冗余）、Aider Repo Map（PageRank 标识符重要性与 query 个性化加权）、Directed Information γ-covering（信息覆盖/安全剪枝）与 Squeez/CoACT 的面向动作保留原则，加入：① 行级动作/结果/必要性/风险四维信号打分（区分真报错与源码里的 `assert`/`console.error` 误抄）；② Python 异常链（`__cause__`/`__context__`）与 Java `Caused by` 根因定位、pytest/tsc/go test/ESLint 失败断言与统计行、diff 高价值 `+` 行与文件锚点、配置关键参数、函数体核心语句（而非只留 `function` 签名）；③ 稀有标识符 IDF 与 query 命中加权、位置先验；④ 标识符相似图上的 PageRank 扩散与 MMR 多样性去冗余（限制同模板刷屏行与近似重复行）；⑤ 低分质量截断与装箱优先级保护。同时修掉一处行内正则可能的二次方回溯（120KB 单行原耗时 33 秒级降至毫秒级）。

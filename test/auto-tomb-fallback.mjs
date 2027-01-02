@@ -18,6 +18,8 @@ delete process.env.CTM_AUTO
 delete process.env.CTM_AUTO_MIN_BYTES
 delete process.env.CTM_AUTO_READ_EXEMPT
 delete process.env.CTM_AUTO_READ_TOOLS
+process.env.CTM_DEFER_FULL_SOURCE = '0'
+process.env.CTM_DEFER_FULL_DIFF = '0'
 
 const store = openStore(path.join(tmp, 'test-ledger.sqlite'))
 let handler = null
@@ -47,7 +49,7 @@ const bashOut = await call('ops_bash', '测试命令输出\n' + 'pattern match l
 ok(textOf(bashOut).startsWith('[已归档] #'), 'ops_bash 大结果第一轮当场换墓碑（不断缓存）')
 ok(textOf(bashOut).length < 900, '墓碑本身短，上下文立刻省下来')
 
-// 2. 读取代码：墓碑元信息（符号清单/关键行）够代表关键内容 → 照常当场搬，不再一刀切豁免
+// 2. 读取代码：关掉源码 defer 闸后，墓碑元信息够代表关键内容 → 照常当场搬，不再一刀切豁免
 const readCodeOut = await call('ops_inspect_local_file', codeText, { path: 'lib/a.mjs' })
 ok(textOf(readCodeOut).startsWith('[已归档] #'), '读取代码文件：元信息卡够用，照常当场换墓碑减少上下文')
 ok(!textOf(readCodeOut).includes('handler34'), '模型当下看到的是精简墓碑而不是整块代码，细节需要可 ctm_show')
@@ -120,6 +122,31 @@ const customProse = await call('my_reader', proseText, {})
 const nonListedCode = await call('ops_inspect_local_file', codeText, { path: 'lib/a.mjs' })
 ok(textOf(customProse) === proseText && textOf(nonListedCode).startsWith('[已归档] #'), 'CTM_AUTO_READ_TOOLS 自定义名单生效')
 delete process.env.CTM_AUTO_READ_TOOLS
+
+// 8. 机制层闸：完整源码/完整 diff 默认不当场搬；=0 可各自关掉
+delete process.env.CTM_DEFER_FULL_SOURCE
+delete process.env.CTM_DEFER_FULL_DIFF
+const deferredCode = await call('ops_inspect_local_file', codeText, { path: 'lib/a.mjs' })
+ok(textOf(deferredCode) === codeText, '默认完整源码留给模型直接读')
+process.env.CTM_DEFER_FULL_SOURCE = '0'
+const movedCode = await call('ops_inspect_local_file', codeText, { path: 'lib/a.mjs' })
+ok(textOf(movedCode).startsWith('[已归档] #'), 'CTM_DEFER_FULL_SOURCE=0 时完整源码恢复当场搬')
+delete process.env.CTM_DEFER_FULL_SOURCE
+
+const diffText = [
+  'diff --git a/lib/a.mjs b/lib/a.mjs',
+  '--- a/lib/a.mjs',
+  '+++ b/lib/a.mjs',
+  '@@ -1,120 +1,120 @@',
+  ...Array.from({ length: 120 }, (_, i) => `-const old${i} = ${i}`),
+  ...Array.from({ length: 120 }, (_, i) => `+const new${i} = ${i + 1}`),
+].join('\n')
+const deferredDiff = await call('ops_bash', diffText, { command: 'git diff' })
+ok(textOf(deferredDiff) === diffText, '默认完整 diff 留给模型直接读')
+process.env.CTM_DEFER_FULL_DIFF = '0'
+const movedDiff = await call('ops_bash', diffText, { command: 'git diff' })
+ok(textOf(movedDiff).startsWith('[已归档] #'), 'CTM_DEFER_FULL_DIFF=0 时完整 diff 恢复当场搬')
+delete process.env.CTM_DEFER_FULL_DIFF
 
 store.db?.close?.()
 try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }) } catch { /* ignore */ }
