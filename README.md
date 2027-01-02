@@ -530,6 +530,10 @@ In one sentence: **`tools/post-execute` in-place tombstone is DSH's main path; `
 
 The self-reported no-retrieval rate improved, while the strict judge's answerable rate stayed essentially flat. Cards remain a bounded aid: tasks that require a complete implementation or an exhaustive list can still exceed the card budget.
 
+### 1.2.1 end-to-end check on the same 42 nodes (2027-01-02)
+
+With both full-source and full-diff deferral enabled by default, 20/42 nodes stay as full originals for the model to read in place and 22/42 are tombstoned into calibrated metadata cards. Across the whole mechanism, the "no retrieval needed" rate is **27/42 (64.3%)** by the judge and **31/42 (73.8%)** by self-report, compared with 1.2.0 full-card tombstoning (judge 12/42, student 10/42); retrieval count drops from 30→15 (judge) and 32→11 (student). On those 20 deferred nodes, the older 1.1.0 card was sufficient 0/20. This is a scenario-by-scenario judgment on the same 42 nodes, not an end-to-end count of `ctm_show` calls; deferred nodes do not save tokens on the current turn, they avoid the "partial card → discover the gap → retrieve → risk being misled" cycle.
+
 ### Five-harness verification (2026-12-18)
 
 Each of five clients ran in Docker (`node:22-bookworm`) against a fake upstream for one "tool output → next request" round, checking that a tombstone actually appears in context (all five used the `/ctm/` prefix → `ctm proxy`):
